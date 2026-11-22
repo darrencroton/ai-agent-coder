@@ -26,7 +26,7 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Held because:** one campaign's shape. A ratchet at every head is sage26's method, and the generator took the CM a day to write in the dossier. A toolkit node kind, a template digest and a substitution-diff review are a new concept with its own state, and principle 9 says no mechanism for a need one campaign has shown.
 - **Done instead:** the contract now allows the review shape without the tooling: a node generated from a template the owner approved passes the plan-review rule with the template reviewed once and its substitution diff recorded as the instance's review (`references/campaign-mode.md` *Nodes*). The generator stays a dossier script.
 - **Revisit when:** a second campaign writes the same generator, or a campaign's templated nodes again outnumber its change nodes. The design then starts from sage26's `make_rnode.py` and `rnode_receipt.py` in its dossier.
-- **History:** 2026-11-08 proposed (sage26 item 8); 2026-11-09 held, contract clause written; 2026-11-18 lab-families derived N16 and N17 by hand from the reviewed runners and plans of N13 and N14, which cut their plan reviews to two rounds each; no generator was written, so the trigger is not met.
+- **History:** 2026-11-08 proposed (sage26 item 8); 2026-11-09 held, contract clause written; 2026-11-18 lab-families derived N16 and N17 by hand from the reviewed runners and plans of N13 and N14, which cut their plan reviews to two rounds each; no generator was written, so the trigger is not met; 2026-11-23 uchuu-trees E19: the CM again wrote its own launcher generator, which rendered the wrong Developer seat for two nodes; it was a launcher generator, not a node generator, so the trigger is not met.
 
 ### Host-check receipts: `pm.py host-check <runner> --at <commit>`
 
@@ -35,7 +35,7 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Held because:** it creates a second evidence path outside both the sandbox and plan nodes, which blurs who measures (`references/campaign-mode.md` *Validation*: the CM measures through evidence nodes, run by a child PM at a recorded SHA). The CM's pre-merge verification needs no command: it reuses the evidence-runner skeleton and is recorded as verification. The accepted-denial use is campaign-specific so far.
 - **Done instead:** one sentence in *Validation*: a check the CM runs on the host is its own verification, recorded in the dossier, and never the receipt.
 - **Revisit when:** a campaign again records a measurement as impossible in the sandbox (an accepted denial in the brief) and needs it more than once or twice. The change is then a contract amendment first, approved by the owner before anything is built: a host check is the receipt only for such a measurement, and otherwise stays verification.
-- **History:** 2026-11-08 proposed (sage26 item 9); 2026-11-09 held, one sentence written.
+- **History:** 2026-11-08 proposed (sage26 item 9); 2026-11-09 held, one sentence written; 2026-11-23 uchuu-trees E28: the same two converter cases the sandbox refuses needed a host run again, so the revisit condition is met; the contract amendment is the owner's decision, and the entry stays open until it is made.
 
 ### Token spend per review commission in the ledger
 
@@ -118,10 +118,18 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 ### `launch-child` and `stop-child` options for the CM's per-node steps
 
 - **Proposed:** `launch-child` options for a worktree trust entry and the dossier snapshot, and a collect option on `stop-child` that copies a receipt's artifacts into `validation/<node>/`.
-- **Evidence:** lab-build E42: the CM repeated four small steps at every node launch and close (one, the ref-directory check, is answered by `campaign-preflight`'s `gc.packRefs` todo).
+- **Evidence:** lab-build E42: the CM repeated four small steps at every node launch and close (one, the ref-directory check, is answered by `campaign-preflight`'s ref-packing todo, see *Built*).
 - **Held because:** each is small, and their contents vary by campaign (which files a snapshot excludes, which artifacts a receipt hashes); the CM's own judgement is the cheaper home.
 - **Revisit when:** a missed step costs a node or a receipt.
 - **History:** 2026-11-19 proposed (lab-build E42) and held.
+
+### Clock-stamped times in `work.md`
+
+- **Proposed:** `work.md`'s times stamped by a command (as `pm dossier add-decision` stamps decisions) instead of typed by the CM.
+- **Evidence:** uchuu-trees action item 2: the CM wrote a time ahead of the clock four times, despite a lesson recorded after the first.
+- **Held because:** times in `work.md` are the CM's notes, not evidence: the record's times come from commits and `pm dossier counts`. The lesson, take the time from `date` in the writing command, is practice, and a tool would need a schema for a table the CM edits as Markdown (see the closed dossier sidecar).
+- **Revisit when:** a wrong time misleads an owner decision or a count.
+- **History:** 2026-11-23 proposed (uchuu-trees action item 2) and held.
 
 ---
 
@@ -221,3 +229,16 @@ Proposals that were first held or declined and later built when the evidence cha
 - **Declined 2026-10-25** in the form of a scripted table editor ("trim the table rather than add tooling").
 - **Built 2026-11-09** in the smallest form: `pm.py dossier add-decision`, `add-evidence` and `set-head`, which own only numbering and timestamps; the Markdown stays the source and a value a tool cannot know stays the CM's to write. sage26's 550 hand edits were the evidence.
 - **Extended 2026-11-19** with `dossier counts`, which counts the record a findings report quotes (child runs and their run times, plan-review rounds, child questions, a range's change size) from files the toolkit writes. lab-build's audit and value map found such counts uncontrolled one class at a time, and its CM had written the same counter for itself (E43).
+
+### Ref packing in `campaign-preflight`
+
+- **Built after lab-build** (E22, E42): `gc.packRefs false` in a sandboxed campaign's product repository as an owner todo, because a ref pack removed the directory a child's branch ref needed and blocked its commits.
+- **Fixed 2026-11-23** after uchuu-trees (E35, with lab-build E22): `git maintenance run --auto`, which `git pull`, `fetch` and `merge` trigger, still packed refs, because its `pack-refs` task does not read `gc.packRefs`. The one check, `ref packing is off in <repo>`, now requires `maintenance.pack-refs.enabled false` as well, and its todo and its `FAIL` name both commands; only an explicit `git pack-refs` or `git maintenance run --task=pack-refs` still packs.
+
+### Dossier ignore rules in `campaign-preflight`
+
+- **Built 2026-11-23** after uchuu-trees (E29): the owner's global git excludes file (`*.log`, `*.gz`, `*.zip`, `*.sqlite`) silently kept 47 cited receipt files out of the dossier's history. `--owner --commit` sets the dossier repository's `core.excludesFile` to the null device when it makes the repository, a check (`dossier ignores no file through a global excludes file`, a todo for the owner and a `FAIL` for the CM) requires it of every dossier, and the first commit's listing and the owner-file check are read under the same setting, so the owner's global file does not apply and the dossier's own `.gitignore` decides what the commit stages.
+
+### `check-plan` warning on dossier paths a sandboxed child cannot read
+
+- **Built 2026-11-23** after uchuu-trees (E34, E38): a sandboxed child reads only its own node directory, and 3 of the campaign's 4 child questions were about a dossier file a node plan relied on (verify2's `match.json`, dupaudit's `setup.sh`). For a plan at `<dossier>/nodes/<node>/plan.md` with `<dossier>/brief.md` present, `check-plan` prints one warning naming each existing backtick-quoted file under the dossier but outside `nodes/<node>/` (skipping one that also exists in the node directory or in `--repo`, and directories, which plans name to describe the dossier); the warning is a heuristic reading of the plan's text and never changes the exit status. The rule it serves, copy such a file into the node directory, is in `references/campaign-mode.md` *Nodes*.

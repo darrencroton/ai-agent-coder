@@ -12,9 +12,9 @@ are the ones `references/dossier-template.md` shows.
 Owner mode (`owner=True`, `--owner`) is the owner's pre-launch reading of the
 same checks. What is merely not done yet (the dossier's repository and first
 commit, its changed owner files, the integration branch and checkout, the
-node worktree parent and the results root, and `gc.packRefs false` when a
-sandbox is pinned) is a `todo`, a `Check` that carries the action `--commit`
-runs, instead of a failure; the checks that
+node worktree parent and the results root, the dossier's own ignore rules, and
+ref packing off when a sandbox is pinned) is a `todo`, a `Check` that carries
+the action `--commit` runs, instead of a failure; the checks that
 read the integration head read the pinned base while the branch is absent;
 and an uncommitted owner file does not put the owner's files in doubt. Every
 other check, and every check without `owner`, is as strict as ever, and the
@@ -162,7 +162,9 @@ def _tracking(dossier: Path, name: str) -> tuple[str, str]:
 def _listed_by_status(dossier: Path, name: str) -> bool:
     """Whether `git status` lists `name` as untracked or changed: an ignored file is not listed, so it is
     never a file a commit could take. A git failure counts as listed, for the commit to report."""
-    code, status, _ = git_ops.git_result(dossier, "--literal-pathspecs", "status", "--porcelain", "--", name)
+    code, status, _ = git_ops.git_result(
+        dossier, *OWN_RULES_ONLY, "--literal-pathspecs", "status", "--porcelain", "--", name
+    )
     return code != 0 or bool(status.strip())
 
 
@@ -177,21 +179,38 @@ def _dossier_pin_files(brief: str, dossier: Path) -> list[str]:
     return inside
 
 
+# The settings that keep host-side git from packing a repository's refs: `git gc --auto` reads the
+# first, and the `pack-refs` task of `git maintenance run --auto` (which `git pull`, `fetch` and
+# `merge` trigger) reads only the second.
+REF_PACKING_KEYS = ("gc.packRefs", "maintenance.pack-refs.enabled")
+# The owner's global excludes file (`*.log`, `*.gz`, …) does not apply to the dossier, so its own
+# `.gitignore` (and its `.git/info/exclude`) decide what the record leaves out.
+OWN_RULES_ONLY = ("-c", f"core.excludesFile={os.devnull}")
+
+
 def _first_commit_listing(dossier: Path, *, is_repository: bool) -> tuple[int, list[str], str]:
     """(git's exit code, the sorted file names, git's stderr) for the first
     commit: what `git add -A --dry-run` says it will stage, with the dossier's
-    own `.gitignore` applied and nothing staged, plus what an earlier, failed
-    first commit already staged (the dry run does not list it). Before `git
+    own ignore rules alone applied (`OWN_RULES_ONLY`) and nothing staged, plus
+    what an earlier, failed first commit already staged (the dry run does not list it). Before `git
     init`, the dry run is against a scratch repository over the dossier's tree."""
     already_staged: set[str] = set()
     if is_repository:
-        code, listing, err = git_ops.git_result(dossier, "add", "-A", "--dry-run")
+        code, listing, err = git_ops.git_result(dossier, *OWN_RULES_ONLY, "add", "-A", "--dry-run")
         already_staged = set(git_ops.git_result(dossier, "diff", "--cached", "--name-only")[1].splitlines())
     else:
         with tempfile.TemporaryDirectory(prefix="pm-preflight-") as scratch:
             git_ops.git(Path(scratch), "init", "-q")
             code, listing, err = git_ops.git_result(
-                dossier, "--git-dir", str(Path(scratch) / ".git"), "--work-tree", str(dossier), "add", "-A", "--dry-run"
+                dossier,
+                *OWN_RULES_ONLY,
+                "--git-dir",
+                str(Path(scratch) / ".git"),
+                "--work-tree",
+                str(dossier),
+                "add",
+                "-A",
+                "--dry-run",
             )
     added = {line[4:].strip("'") for line in listing.splitlines() if line.startswith("add ")}
     return code, sorted(added | already_staged), err
@@ -207,6 +226,11 @@ def _overlaps(first: Path, second: Path) -> bool:
 # PmError, carrying git's own message, when it fails.
 def _init_dossier(dossier: Path) -> None:
     git_ops.git(dossier, "init", "-q")
+    _ignore_only_own_rules(dossier)
+
+
+def _ignore_only_own_rules(dossier: Path) -> None:
+    git_ops.git(dossier, "config", "core.excludesFile", os.devnull)
 
 
 def _create_branch(repo: Path, branch: str, base: str) -> None:
@@ -225,7 +249,8 @@ def _make_directory(path: Path) -> None:
 
 
 def _disable_ref_packing(repo: Path) -> None:
-    git_ops.git(repo, "config", "gc.packRefs", "false")
+    for key in REF_PACKING_KEYS:
+        git_ops.git(repo, "config", key, "false")
 
 
 def _commit_owner_files(dossier: Path, files: list[str] | None) -> None:
@@ -301,10 +326,23 @@ def campaign_preflight(
     commit_todo: Check | None = None  # appended last: its action runs last
     if is_repository:
         ok("dossier is its own git repository")
+        name = "dossier ignores no file through a global excludes file"
+        action = f"git -C {dossier} config core.excludesFile {os.devnull}"
+        reason = "the owner's global excludes file does not apply, so the dossier's own .gitignore decides what the record leaves out"
+        if git_ops.git_result(dossier, "config", "--local", "--get", "core.excludesFile")[1].strip() == os.devnull:
+            ok(name)
+        elif owner:
+            checks.append(todo(name, f"{action} ({reason})", partial(_ignore_only_own_rules, dossier)))
+        else:
+            fail(name, f"{action}; {reason}")
         first_commit = owner and git_ops.git_head(dossier) is None
     elif owner and code != 0:
         checks.append(
-            todo("dossier is its own git repository", f"git -C {dossier} init", partial(_init_dossier, dossier))
+            todo(
+                "dossier is its own git repository",
+                f"git -C {dossier} init, then git -C {dossier} config core.excludesFile {os.devnull}",
+                partial(_init_dossier, dossier),
+            )
         )
         first_commit = True
     else:
@@ -771,13 +809,18 @@ def campaign_preflight(
         except PmError as exc:
             fail("srt on PATH", f"{exc}; the brief pins a sandbox, and launch-child refuses it without srt")
         # A sandboxed child in a linked worktree may write only the literal files of its own
-        # branch ref. A ref pack (host-side `git gc`) prunes the empty `refs/heads/<…>/` directory
-        # that ref needs, and the child's next commit then fails; the repository's config is
-        # shared by every worktree, so one setting covers the campaign. It does not stop an explicit
-        # `git pack-refs` or a `git maintenance` pack-refs task.
-        name = f"gc.packRefs is false in {repo}"
-        action = f"git -C {repo} config gc.packRefs false"
-        if git_ops.git_result(repo, "config", "--type=bool", "--get", "gc.packRefs")[1].strip() == "false":
+        # branch ref. A ref pack (host-side `git gc --auto`, or the `pack-refs` task of the
+        # `git maintenance run --auto` that `git pull`, `fetch` and `merge` trigger) prunes the
+        # empty `refs/heads/<…>/` directory that ref needs, and the child's next commit then
+        # fails; the repository's config is shared by every worktree, so the two settings cover
+        # the campaign. Only an explicit `git pack-refs` or `git maintenance run --task=pack-refs` still
+        # packs.
+        name = f"ref packing is off in {repo}"
+        action = "; ".join(f"git -C {repo} config {key} false" for key in REF_PACKING_KEYS)
+        if all(
+            git_ops.git_result(repo, "config", "--type=bool", "--get", key)[1].strip() == "false"
+            for key in REF_PACKING_KEYS
+        ):
             ok(name)
         elif owner:
             checks.append(

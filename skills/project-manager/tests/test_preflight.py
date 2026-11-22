@@ -28,6 +28,10 @@ CAMPAIGN_MODE = Path(__file__).resolve().parent.parent / "references" / "campaig
 POLICY = json.dumps({"schema": 1, "protected_paths": ["instruments"]}) + "\n"
 
 
+# Stated literally, not read from the module under test: the two settings the ref-packing check must require.
+REF_PACKING_KEYS = ("gc.packRefs", "maintenance.pack-refs.enabled")
+
+
 def _sha(data: str) -> str:
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
@@ -55,6 +59,7 @@ class PreflightTestCase(PmTestCase):
         (self.dossier / "setup.sh").write_text(self.setup, encoding="utf-8")
         self.write_brief()
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.dossier)], check=True)
+        subprocess.run(["git", "-C", str(self.dossier), "config", "core.excludesFile", os.devnull], check=True)
         self._commit_dossier()
 
     def write_brief(
@@ -135,6 +140,19 @@ class TestPreflight(PreflightTestCase):
         self.assertIn("note  VIRTUAL_ENV=/somewhere/venv is set and every seat inherits it", out)
         self.assertEqual(self._git("worktree", "list", "--porcelain").stdout.count("worktree "), 2)
         self.assertNotIn("scaffold", self._git("status", "--short").stdout)
+
+    def test_the_dossier_must_ignore_only_its_own_gitignore_and_the_owner_gets_a_todo(self) -> None:
+        name = "dossier ignores no file through a global excludes file"
+        command = f"git -C {self.dossier.resolve()} config core.excludesFile {os.devnull}"
+        self.assertIn(f"ok    {name}\n", self.preflight()[1])
+        subprocess.run(["git", "-C", str(self.dossier), "config", "--unset", "core.excludesFile"], check=True)
+        code, out, err = self.preflight()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(name, self.failures(out))
+        self.assertIn(f"-> {command}", out)
+        code, out, err = self.preflight("--owner")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"todo  {name}\n      -> --commit: {command}", out)
 
     def test_the_templates_own_brief_fails_the_placeholder_check(self) -> None:
         text = TEMPLATE.read_text(encoding="utf-8")
@@ -497,7 +515,8 @@ class TestPreflightSandbox(PreflightTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.policy = minimal_base_policy()
-        self._git("config", "gc.packRefs", "false")  # the sound campaign; the ref-packing tests unset it
+        for key in REF_PACKING_KEYS:  # the sound campaign; the ref-packing tests unset them
+            self._git("config", key, "false")
 
     def pin_sandbox(self, *, policy: dict | None = None, sha: str | None = None, section: str | None = None) -> None:
         """Write `sandbox.json` when `policy` is given, add a `## Sandbox` section to the brief (`section`, or a
@@ -616,29 +635,37 @@ class TestPreflightSandbox(PreflightTestCase):
         self.assert_failed_with_instruction(out, "srt on PATH", "srt is required")
 
     def test_ref_packing_must_be_off_when_a_policy_is_pinned(self) -> None:
-        """A ref pack prunes the directory a sandboxed child's branch ref needs: unset is a failure, and the owner's todo."""
+        """A ref pack prunes the directory a sandboxed child's branch ref needs: either setting unset is a failure
+        naming both commands, and the owner's todo sets both."""
         repo = self.repo.resolve()
-        name = f"gc.packRefs is false in {repo}"
+        name = f"ref packing is off in {repo}"
+        commands = "; ".join(f"git -C {repo} config {key} false" for key in REF_PACKING_KEYS)
         self.pin_sandbox(policy=self.policy)
         code, out = self.run_preflight()
         self.assertEqual(code, 0, out)
         self.assertIn(f"ok    {name}\n", out)
 
-        self._git("config", "--unset", "gc.packRefs")
-        code, out = self.run_preflight()
-        self.assertEqual(code, 1, out)
-        self.assert_failed_with_instruction(out, name, f"git -C {repo} config gc.packRefs false")
+        for key in REF_PACKING_KEYS:
+            self._git("config", "--unset", key)
+            code, out = self.run_preflight()
+            self.assertEqual(code, 1, out)
+            self.assert_failed_with_instruction(out, name, commands)
+            self._git("config", key, "false")
 
+        for key in REF_PACKING_KEYS:
+            self._git("config", "--unset", key)
         code, out = self.run_preflight("--owner")
         self.assertEqual(code, 0, out)
-        self.assertIn(f"todo  {name}\n      -> --commit: git -C {repo} config gc.packRefs false", out)
+        self.assertIn(f"todo  {name}\n      -> --commit: {commands}", out)
         code, out = self.run_preflight("--owner", "--commit")
         self.assertEqual(code, 0, out)
-        self.assertEqual(self._git("config", "--get", "gc.packRefs").stdout.strip(), "false")
+        for key in REF_PACKING_KEYS:
+            self.assertEqual(self._git("config", "--get", key).stdout.strip(), "false")
         self.assertIn(f"ok    {name}\n", self.run_preflight()[1])
 
     def test_ref_packing_is_not_checked_without_a_pinned_policy(self) -> None:
-        self._git("config", "--unset", "gc.packRefs")
+        for key in REF_PACKING_KEYS:
+            self._git("config", "--unset", key)
         code, out = self.run_preflight()
         self.assertEqual(code, 0, out)
         self.assertNotIn("ref packing", out)
@@ -829,6 +856,32 @@ class TestCommit(OwnerSetupCase):
         self.assertEqual(code, 0, out + err)
         self.assertNotIn("done  ", out)
         self.assertEqual(self.dossier_git("rev-list", "--count", "HEAD"), "1")
+
+    def test_the_dossier_commits_what_the_owners_global_excludes_file_would_ignore(self) -> None:
+        """A fresh dossier is set up to ignore only its own `.gitignore`, and the first commit's listing is what is
+        committed; an existing dossier without the setting gets it from `--commit` too."""
+        excludes = self.repo.parent / "global-ignore"
+        excludes.write_text("*.log\n", encoding="utf-8")
+        config = self.repo.parent / "global-config"
+        config.write_text(f"[core]\n\texcludesFile = {excludes}\n", encoding="utf-8")
+        self.make_fresh()
+        (self.dossier / "receipt.log").write_text("cited\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            code, out, err = self.owner()
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("3 file(s): brief.md, receipt.log, setup.sh", out)
+            code, out, err = self.owner("--commit")
+            self.assertEqual(code, 0, out + err)
+            self.assertEqual(self.dossier_git("ls-files").split(), ["brief.md", "receipt.log", "setup.sh"])
+            self.assertEqual(self.dossier_git("config", "--local", "--get", "core.excludesFile"), os.devnull)
+            self.dossier_git("config", "--local", "--unset", "core.excludesFile")
+            trace = "trace\n"
+            (self.dossier / "trace.log").write_text(trace, encoding="utf-8")
+            self.write_brief(extra=f"\n- Owner log: `trace.log`, SHA-256 `{_sha(trace)}`.")
+            code, out, err = self.owner("--commit")
+            self.assertEqual(code, 0, out + err)
+            self.assertEqual(self.dossier_git("config", "--local", "--get", "core.excludesFile"), os.devnull)
+            self.assertIn("trace.log", self.dossier_git("show", "--name-only", "--format=", "HEAD").split())
 
     def test_after_the_first_commit_only_the_changed_owner_files_are_committed_by_path(self) -> None:
         self._git("worktree", "add", "-q", str(self.checkout), "integration/t")

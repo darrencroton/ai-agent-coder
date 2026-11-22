@@ -26,7 +26,10 @@ The layout of a campaign dossier and a template for each of its files. This is a
 ```text
 .orchestrator/
 nodes/*/reviews/*/orchestrator/
+.DS_Store
 ```
+
+`campaign-preflight` sets the repository's `core.excludesFile` to the null device, so the owner's global excludes file does not apply and this `.gitignore` decides what the record leaves out; list here only what the record never needs (editor and system droppings such as `.DS_Store`), never a pattern that could match a file the record cites.
 
 ## `brief.md`
 

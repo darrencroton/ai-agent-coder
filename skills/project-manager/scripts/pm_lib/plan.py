@@ -555,6 +555,46 @@ def load_policy(path: Path, *, repo: Path | None = None) -> dict[str, Any]:
     }
 
 
+_BACKTICKED_RE = re.compile(r"`([^`\n]+)`")
+
+
+def dossier_path_lint(text: str, plan_path: Path, repo: Path | None) -> list[str]:
+    """At most one warning, naming the files a node plan quotes that a sandboxed child cannot read.
+
+    Only a plan named `plan.md` at `<dossier>/nodes/<node>/`, where `<dossier>/brief.md` is a file, is a
+    campaign node plan; any other plan gets none. A sandboxed child reads only its own node directory, so
+    each distinct backtick-quoted existing file under the dossier but outside `nodes/<node>/` is named: an
+    absolute path, or a relative path that does not also exist in the node directory or, when `repo` is
+    given, in the repository (`README.md` is usually a product file). Directories and absent paths are not
+    named: a plan names a directory to describe the dossier, not as an input.
+    """
+    node_dir = Path(os.path.realpath(plan_path)).parent
+    dossier = node_dir.parent.parent
+    if plan_path.name != "plan.md" or node_dir.parent.name != "nodes" or not (dossier / "brief.md").is_file():
+        return []
+    named: dict[Path, str] = {}
+    for quoted in _BACKTICKED_RE.findall(text):
+        token = quoted.strip().rstrip(".,;:!?)")
+        if not token or re.search(r"[\s<>*]|://", token):
+            continue
+        target = Path(os.path.realpath(dossier / token))
+        if not target.is_relative_to(dossier) or target.is_relative_to(node_dir) or not target.is_file():
+            continue
+        local = Path(os.path.realpath(node_dir / token))
+        if not os.path.isabs(token) and (
+            (local.is_file() and local.is_relative_to(node_dir)) or (repo is not None and (repo / token).exists())
+        ):
+            continue
+        named.setdefault(target, token)
+    if not named:
+        return []
+    return [
+        f"dossier paths outside nodes/{node_dir.name}/, which a sandboxed child cannot read: "
+        + ", ".join(f"`{token}`" for token in named.values())
+        + "; copy what the child needs into the node directory or quote it inline"
+    ]
+
+
 def plan_check_report(path: Path, repo: Path | None = None, protected: list[str] | None = None) -> dict[str, Any]:
     """Whole-plan pre-run sanity check.
 
@@ -564,7 +604,8 @@ def plan_check_report(path: Path, repo: Path | None = None, protected: list[str]
     sections, empty authorized surface, unclear approval flags, duplicate
     numbers, fenced or malformed slice headings, an unclosed fence). Warnings
     are lint for conditions PM cannot mechanically guard against mid-run
-    (heuristic stop surfaces, Mode-A-only plan features). When `repo` is
+    (heuristic stop surfaces, Mode-A-only plan features, dossier paths a
+    sandboxed campaign child cannot read). When `repo` is
     given, authorized entries are additionally linted against the worktree.
     When `protected` is given (normalized entries from `load_policy`), every
     valid authorized entry whose literal prefix overlaps a protected path is
@@ -664,6 +705,8 @@ def plan_check_report(path: Path, repo: Path | None = None, protected: list[str]
             "plan defines slice batches: batches bind in Mode A sessions only — PM (Mode B) runs "
             "atomic slices in plan order and ignores batch groupings"
         )
+
+    warnings += dossier_path_lint(text, path, repo)
 
     plan_level_sections: list[str] = []
     for match in _LEVEL2_HEADING_RE.finditer(masked_text):

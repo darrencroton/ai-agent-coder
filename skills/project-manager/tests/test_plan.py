@@ -479,6 +479,74 @@ class TestSurfaceLintWarnings(PlanTestCase):
         self.assertFalse(any("names an existing directory" in w for w in report_no_repo["warnings"]))
 
 
+class TestCheckPlanDossierPaths(PlanTestCase):
+    """A node plan quoting a dossier path outside its own node directory, which a sandboxed child cannot read."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.dossier = self.repo.parent / "dossier"
+        (self.dossier / "nodes" / "n1").mkdir(parents=True)
+        (self.dossier / "nodes" / "n0").mkdir()
+        (self.dossier / "brief.md").write_text("# Brief\n", encoding="utf-8")
+        (self.dossier / "setup.sh").write_text("true\n", encoding="utf-8")
+        (self.dossier / "nodes" / "n0" / "receipt.json").write_text("{}\n", encoding="utf-8")
+        (self.dossier / "nodes" / "n1" / "copy.sh").write_text("true\n", encoding="utf-8")
+
+    def node_plan(self, quoted: str) -> Path:
+        path = self.write_plan(self.dossier / "nodes" / "n1" / "plan.md")
+        path.write_text(path.read_text(encoding="utf-8") + quoted, encoding="utf-8")
+        return path
+
+    def dossier_warnings(self, path: Path, repo: Path | None = None) -> list[str]:
+        return [w for w in plan_mod.plan_check_report(path, repo=repo)["warnings"] if "dossier paths" in w]
+
+    def test_dossier_files_outside_the_node_directory_are_named_once_in_one_warning_and_exit_status_is_unchanged(
+        self,
+    ) -> None:
+        path = self.node_plan(
+            f"Read `setup.sh`, `nodes/n0/receipt.json.` and `{self.dossier}/nodes/n0/receipt.json`.\n"
+            "```sh\ncat `setup.sh`\n```\n"
+        )
+        self.assertEqual(
+            self.dossier_warnings(path),
+            [
+                "dossier paths outside nodes/n1/, which a sandboxed child cannot read: `setup.sh`, "
+                "`nodes/n0/receipt.json`; copy what the child needs into the node directory or quote it inline"
+            ],
+        )
+        code, out, err = self.run_cli(["check-plan", "--plan", str(path)])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("dossier paths outside nodes/n1/", out + err)
+
+    def test_node_directory_files_directories_placeholders_globs_urls_and_absent_paths_do_not_warn(self) -> None:
+        (self.dossier / "copy.sh").write_text("true\n", encoding="utf-8")  # the bare name also exists in the node
+        path = self.node_plan(
+            f"`copy.sh` `nodes/n1/copy.sh` `{self.dossier}/nodes/n1/copy.sh` `nodes/<other>/x` `nodes/*/receipt.json` "
+            f"`https://example.invalid/setup.sh` `cat setup.sh` `missing.txt` `{self.dossier}/missing.txt` "
+            "`nodes/n0/` `nodes`\n"
+        )
+        self.assertEqual(self.dossier_warnings(path), [])
+
+    def test_a_path_that_also_exists_in_the_repository_does_not_warn_when_repo_is_given(self) -> None:
+        (self.dossier / "README.md").write_text("dossier\n", encoding="utf-8")
+        path = self.node_plan("`README.md` and `setup.sh`\n")
+        self.assertIn("`README.md`, `setup.sh`;", self.dossier_warnings(path)[0])
+        warnings = self.dossier_warnings(path, repo=self.repo)
+        self.assertIn("read: `setup.sh`;", warnings[0])
+
+    def test_a_plan_outside_a_dossier_node_gets_no_dossier_path_warning(self) -> None:
+        (self.repo / "setup.sh").write_text("true\n", encoding="utf-8")
+        elsewhere = self.write_plan()
+        elsewhere.write_text(elsewhere.read_text(encoding="utf-8") + f"`setup.sh` `{self.dossier}/setup.sh`\n")
+        self.assertEqual(self.dossier_warnings(elsewhere), [])
+        (self.dossier / "brief.md").unlink()
+        self.assertEqual(self.dossier_warnings(self.node_plan("`setup.sh`\n")), [])
+        (self.dossier / "brief.md").write_text("# Brief\n", encoding="utf-8")
+        renamed = self.dossier / "nodes" / "n1" / "notes.md"
+        renamed.write_text(self.node_plan("`setup.sh`\n").read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual(self.dossier_warnings(renamed), [])
+
+
 class TestDigestFreeze(PlanTestCase):
     def test_verify_plan_unchanged_passes_untouched(self) -> None:
         path = self.write_plan()
