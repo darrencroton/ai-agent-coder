@@ -131,6 +131,15 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Revisit when:** a wrong time misleads an owner decision or a count.
 - **History:** 2026-11-23 proposed (uchuu-trees action item 2) and held.
 
+### One ledger per campaign: children reading other campaigns' records
+
+- **Proposed:** each campaign's children reach only that campaign's ledger records: the launcher (or `campaign-preflight --commit`) sets `PM_LEDGER_DIR` to a campaign-local directory, so the sandbox grant `launch-child` derives for the ledger covers this campaign alone, and the launcher's post-node `ledger render` reads the same directory. `pm dossier counts` and any cost record that reads the ledger follow it.
+- **Evidence:** the external panel's review of the `lab-ladder` re-pin (Mimic, 2026-12-15): with no override, `ledger_dir()` (`scripts/pm_lib/ledger.py`) is the skill's own `ledger/`, shared by every run, and Mode C grants children that directory, so a child can read the review and outcome records other campaigns tagged there. Whether two campaigns writing the one ledger at the same time is safe was not checked.
+- **Held because:** `lab-ladder` has no hold-out to protect, and every campaign so far ran one at a time on the shared ledger.
+- **Done instead:** nothing; `lab-ladder` runs on the shared ledger.
+- **Revisit when:** before any campaign with frozen targets or a hold-out is launched (Mimic's Result 3 campaign, step 6 of its paper results plan), or before two campaigns run at the same time.
+- **History:** 2026-12-15, proposed and held (owner: build it when the Result 3 campaign is prepared).
+
 ---
 
 ## Closed
