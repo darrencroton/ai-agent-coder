@@ -197,7 +197,10 @@ ctx "started_utc=$_ev_t"
 # Replace the two example steps. Each is `measure NAME.log NAME.status CMD...`;
 # a step that depends on an earlier one reads its status from $OUT and either
 # records the skip with `put`, never leaving the pair of files out, or, when
-# it cannot run at all, stops with `require`.
+# it cannot run at all, stops with `require`. Parallel readers (a --jobs, a pool)
+# are sized by the disk they share, not the processors, and the node's estimate
+# covers every step (campaign-mode.md *Nodes*); on a spinning disk, say, many
+# readers seek more than they read.
 echo "run.sh: example 1, the measured commit"
 measure commit.log commit.status git log -1 --format=%H
 echo "run.sh: example 2, a build or test command"

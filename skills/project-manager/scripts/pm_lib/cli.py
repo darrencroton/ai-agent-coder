@@ -1588,6 +1588,29 @@ def _run_answer_child(args: argparse.Namespace) -> int:
     return 0
 
 
+_LEFTOVER_COMMAND_CHARS = 200
+
+
+def _print_leftover_processes(outcome: campaign.StopChildOutcome) -> None:
+    """The scan's answer in plain words: a heuristic over the process table,
+    so what it lists is left running for the CM to judge, and a failed scan is
+    said, never read as `none`."""
+    if outcome.leftover_error is not None:
+        print(f"leftover processes: the scan could not be made ({outcome.leftover_error})")
+    elif not outcome.leftover:
+        print(f"leftover processes: none found whose command line names {outcome.leftover_scope}")
+    else:
+        print(
+            f"leftover processes: {len(outcome.leftover)} found whose command line names {outcome.leftover_scope}; "
+            "they were left running (the scan is a heuristic, nothing was signalled; the CM decides):"
+        )
+        for process in outcome.leftover:
+            command = process.command
+            if len(command) > _LEFTOVER_COMMAND_CHARS:
+                command = command[:_LEFTOVER_COMMAND_CHARS] + "..."
+            print(f"  pid {process.pid} started {process.started}: {command}")
+
+
 def _run_stop_child(args: argparse.Namespace) -> int:
     outcome = campaign.stop_child(Path(args.worktree), archive=Path(args.archive) if args.archive else None)
     if outcome.runs_error is not None:
@@ -1625,6 +1648,7 @@ def _run_stop_child(args: argparse.Namespace) -> int:
         print(f"worktree: {removal} ({outcome.worktree_error})")
     if outcome.worktree_removed is not None:
         print(f"worktree removed: {outcome.worktree_removed} (branch {outcome.branch} kept)")
+    _print_leftover_processes(outcome)
     print(f"reason: {args.reason}")
     # Sessions still listed after the kill, a sandbox left up, or (with
     # --archive) an archive or worktree removal that did not complete.

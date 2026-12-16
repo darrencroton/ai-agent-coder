@@ -116,7 +116,7 @@ def _result_then_drain_script() -> str:
 
 
 def _fake_reviewer_ok(path: Path, marker: str) -> Path:
-    return write_fake_harness(path, f'echo "FAKE REVIEW OK: {marker}"\nexit 0')
+    return write_fake_harness(path, f'echo "FAKE REVIEW OK: {marker}"\necho "Verdict: PASS"\nexit 0')
 
 
 def _fake_reviewer_sleep(path: Path, seconds: int = 300) -> Path:

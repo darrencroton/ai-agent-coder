@@ -763,8 +763,8 @@ def campaign_preflight(
             directory("node worktree parent", parent_dir)
         note(
             f"trust: a harness that asks per linked worktree (Claude Code does) shows a trust dialog for each new node"
-            f" worktree under {parent_dir}; the CM asks the owner once, at its first reconcile, for permission to add"
-            " those entries (references/sandbox.md Troubleshooting)"
+            f" worktree under {parent_dir}; the CM adds those entries only under the permission its launcher gives or has it"
+            " ask for (references/sandbox.md Troubleshooting)"
         )
 
     results_text = _pin_line(brief, "Results root", 0)

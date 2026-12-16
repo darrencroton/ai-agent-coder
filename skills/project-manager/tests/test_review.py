@@ -59,13 +59,113 @@ from pm_lib import prompts
 _REAL_SKILLS_ROOT = Path(__file__).resolve().parents[3] / "skills"
 
 
-def _write_fake_reviewer(path: Path, body: str) -> Path:
-    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+def _write_fake_reviewer(path: Path, body: str, *, verdict: bool = True) -> Path:
+    """A fake reviewer script. It states a verdict ahead of `body` unless `verdict` is False: a report
+    without one is a failed review, so a fake that should succeed must hold one."""
+    lead = 'echo "## Verdict"; echo "- PASS"\n' if verdict else ""
+    path.write_text(f"#!/bin/sh\n{lead}{body}\n", encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return path
 
 
 # --- transitive skill-bundle embedding ---------------------------------------
+
+
+class TestReportVerdict(unittest.TestCase):
+    """What counts as a report that states a verdict (`review.report_verdict`), a presence check only.
+
+    A false rejection costs more than a false acceptance, so a doubtful case is accepted and the
+    residuals are pinned here as accepted.
+    """
+
+    def test_the_shapes_the_two_skills_ask_for_and_reviewers_write(self) -> None:
+        cases = {
+            "## Verdict\n- PASS": "PASS",
+            "## Verdict\n\n**PASS WITH RISKS** - no P0 to P2; four P3 notes": "PASS WITH RISKS",
+            "## Verdict\n- `FAIL` - an unresolved P1": "FAIL",
+            "## Authorization Gate\n- Verdict: **PASS**\n\n## Drift Findings": "PASS",
+            "- Verdict: BLOCKED": "BLOCKED",
+            "### Final verdict: PASS WITH RISKS": "PASS WITH RISKS",
+            "**Verdict:** FAIL": "FAIL",
+            "Findings\n\n## VERDICT\nPASS WITH RISKS. A note says it would FAIL otherwise": "PASS WITH RISKS",
+            # Seen in real reports, or shapes a reviewer may habitually write.
+            "- **Authorization verdict:** **PASS WITH RISKS**": "PASS WITH RISKS",
+            "## 6. Verdict\n- PASS": "PASS",
+            "## Code Review Verdict\n\nFAIL": "FAIL",
+            "## Review Verdict\n\n**PASS WITH RISKS**": "PASS WITH RISKS",
+            "Verdict: Pass with risks": "PASS WITH RISKS",
+            "## Verdict\n\nThe change meets its criteria apart from two notes below.\n\n**PASS**": "PASS",
+            "## Verdict\n\nOne finding blocks it.\n- FAIL": "FAIL",
+            # A verdict followed by prose that names the others or says pass/fail.
+            "## Verdict\n**PASS WITH RISKS.** The source for the pass/fail and bit-identical checks is the record.": (
+                "PASS WITH RISKS"
+            ),
+            "## Verdict\n**FAIL**, PASS WITH RISKS would understate the blocker.": "FAIL",
+            "## Verdict\n**PASS WITH RISKS**, not PASS or FAIL.": "PASS WITH RISKS",
+            # A report a reviewer wrapped whole in a Markdown fence, as the skills show their templates.
+            "```md\n## Findings\nnone\n\n## Verdict\n- PASS\n```": "PASS",
+            "```markdown\n## Verdict\n**FAIL**\n```\n": "FAIL",
+            "```\n## Findings\nnone\n## Verdict\n- PASS\n```": "PASS",
+            # The last verdict stands.
+            "## Authorization Gate\n- Verdict: PASS\n\n## Verdict\n- FAIL": "FAIL",
+            # Accepted residuals: prose that withholds a verdict inside the section.
+            "## Verdict\n\nTests are unfinished. I cannot report PASS until they are.": "PASS",
+        }
+        for report, verdict in cases.items():
+            with self.subTest(report=report):
+                self.assertEqual(review_mod.report_verdict(report), verdict)
+
+    def test_the_skill_decides_whether_an_authorization_verdict_is_the_reports_own(self) -> None:
+        gate_only = (
+            "## Authorization Status\n- Authorization verdict: **PASS**\n- Notes: none\n\n## Findings\nI will start"
+        )
+        quoted = "## Authorization Status\n- Drift audit verdict: PASS\n"
+        for report in (gate_only, quoted):
+            with self.subTest(report=report):
+                self.assertIsNone(review_mod.report_verdict(report, skill="code-review"))
+                self.assertEqual(review_mod.report_verdict(report, skill="drift-audit"), "PASS")
+        # A code review's own verdict after that block is what counts.
+        both = gate_only + "\n\n## Verdict\n- FAIL"
+        self.assertEqual(review_mod.report_verdict(both, skill="code-review"), "FAIL")
+        # A drift audit's gate is its verdict.
+        gate = "## Authorization Gate\n- **Authorization verdict:** **PASS WITH RISKS**"
+        self.assertEqual(review_mod.report_verdict(gate, skill="drift-audit"), "PASS WITH RISKS")
+
+    def test_a_report_that_stopped_part_way_or_states_none_has_no_verdict(self) -> None:
+        cases = (
+            "",
+            "I'll start by reading the plan, the drift-audit report and the pinned diff.",
+            "## Findings\n1. [P2] `a.py:3` Something. A verdict of FAIL would follow if it were reachable.",
+            "## Verdict\n",
+            "## Verdict\n\nTo follow once the tests have run.",
+            # An empty section followed by a heading that merely names a verdict word.
+            "## Verdict\n\n## PASS criteria\nEach criterion is listed here.",
+            # Quoted examples and fenced code are not the reviewer's verdict.
+            "1. [P2] a finding\n> Verdict: FAIL\n",
+            "```python\nprint('Verdict: PASS')\n```\n",
+            "```\nVerdict: PASS\n```\n",
+            # The skill's template line, every verdict offered as a slash-separated choice.
+            "- Verdict: PASS / PASS WITH RISKS / FAIL / BLOCKED",
+            "## Verdict\nPASS/PASS WITH RISKS/FAIL",
+            "Verdict: the change fails to meet criterion 3",
+        )
+        for report in cases:
+            with self.subTest(report=report):
+                self.assertIsNone(review_mod.report_verdict(report))
+
+    def test_incomplete_is_a_failure_class_a_wait_may_clear(self) -> None:
+        self.assertIn("incomplete", review_mod.FAILURE_CLASSES)
+        self.assertNotIn("incomplete", review_mod._NO_WAIT_CLASSES)
+        self.assertEqual(
+            review_mod.classify_failure("", timed_out=False, returncode=0, empty=False, incomplete=True), "incomplete"
+        )
+        # A limit notice in the stderr tail is still what a wait cannot clear.
+        self.assertEqual(
+            review_mod.classify_failure(
+                "usage limit reached", timed_out=False, returncode=0, empty=False, incomplete=True
+            ),
+            "limit",
+        )
 
 
 class TestCompileSkillBundle(unittest.TestCase):
@@ -1115,6 +1215,7 @@ class TestReviewEndToEnd(ReviewCommandTestCase):
         fake = _write_fake_reviewer(
             self.repo.parent / "fake_reviewer_empty.sh",
             'echo "gave up" 1>&2\necho "  "\nexit 0',
+            verdict=False,
         )
 
         code, _out, err = self.run_cli_in_repo(
@@ -1141,6 +1242,79 @@ class TestReviewEndToEnd(ReviewCommandTestCase):
         failed = [e for e in state_mod.read_events(run_dir) if e["kind"] == "review-failed"]
         self.assertEqual([event["data"]["reason"] for event in failed], ["empty", "empty"])
         self.assertNotIn("exit_code", failed[0]["data"])
+
+    def test_exit_zero_with_a_report_that_holds_no_verdict_is_a_failed_review_the_fallback_replaces(self) -> None:
+        """lab-ladder E4: a reviewer ended part-way with exit 0 and a report of 519 bytes, and was recorded as a
+        completed review. A report without the verdict the skill asks for is a failed review, so the fallback seat
+        engages and no review is recorded for the seat that stopped."""
+        token, before_head, run_dir = self._init_and_advance()
+        state = state_mod.load_state(run_dir, token)
+        self.set_current_slice(state, token, run_dir, slice_id="Slice 1", before_head=before_head, reviewer_pids=[])
+        self._advance_head()
+
+        stopped = _write_fake_reviewer(
+            self.repo.parent / "fake_rv_stopped.sh",
+            'echo "I will start by reading the plan, the pinned diff and the changed files."\nexit 0',
+            verdict=False,
+        )
+        bin_dir = self.repo.parent / "bin"
+        bin_dir.mkdir()
+        _write_fake_reviewer(bin_dir / "claude", 'echo "FALLBACK REVIEW REPORT"')
+        with (
+            mock.patch.object(review_mod, "RETRY_WAIT_SECONDS", 0),
+            mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}),
+        ):
+            code, out, err = self.run_cli_in_repo(
+                [
+                    "review",
+                    "--slice",
+                    "Slice 1",
+                    "--skill",
+                    "code-review",
+                    "--tool",
+                    "faketool",
+                    "--reviewer-command",
+                    str(stopped),
+                    "--fallback",
+                    "claude claude-opus-5-5 high",
+                    "--token",
+                    token,
+                ]
+            )
+        self.assertEqual(code, 0, out + err)
+        failed = [e for e in state_mod.read_events(run_dir) if e["kind"] == "review-failed"]
+        self.assertEqual([e["data"]["reason"] for e in failed], ["incomplete", "incomplete"])
+        self.assertIn("holds no verdict", failed[0]["note"])
+        recorded = state_mod.load_state(run_dir, token)["slices"][0]["reviews"]
+        self.assertEqual([review["tool"] for review in recorded], ["claude"])
+
+    def test_an_authorization_verdict_is_a_drift_audits_verdict_and_not_a_code_reviews(self) -> None:
+        """The commission's skill decides: a report that states only the authorization gate's verdict is a
+        complete drift audit and an incomplete code review."""
+        token, before_head, run_dir = self._init_and_advance()
+        state = state_mod.load_state(run_dir, token)
+        self.set_current_slice(state, token, run_dir, slice_id="Slice 1", before_head=before_head, reviewer_pids=[])
+        self._advance_head()
+        gate_only = _write_fake_reviewer(
+            self.repo.parent / "fake_rv_gate_only.sh",
+            'echo "## Authorization Status"\necho "- Authorization verdict: **PASS**"\nexit 0',
+            verdict=False,
+        )
+
+        def commission(skill: str) -> int:
+            code, _out, _err = self.run_cli_in_repo(
+                ["review", "--slice", "Slice 1", "--skill", skill, "--tool", "faketool"]
+                + ["--reviewer-command", str(gate_only), "--token", token]
+            )
+            return code
+
+        with mock.patch.object(review_mod, "RETRY_WAIT_SECONDS", 0):
+            self.assertEqual(commission("drift-audit"), 0)
+            self.assertEqual(commission("code-review"), 2)
+        reasons = [e["data"]["reason"] for e in state_mod.read_events(run_dir) if e["kind"] == "review-failed"]
+        self.assertEqual(reasons, ["incomplete", "incomplete"])
+        recorded = state_mod.load_state(run_dir, token)["slices"][0]["reviews"]
+        self.assertEqual([review["skill"] for review in recorded], ["drift-audit"])
 
     def test_a_failed_commissions_prompt_survives_its_retry(self) -> None:
         """The whole point of persisting the prompt is auditing what a reviewer

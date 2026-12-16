@@ -577,7 +577,9 @@ class TestLedgerFileFollowsCommands(LedgerHookTestCase):
         self,
     ) -> None:
         run_id, token, run_dir = self._launch_and_wait([{"files": ["a.py"]}])
-        reviewer = write_fake_harness(self.repo.parent / "fake_code.sh", 'echo "FAKE REVIEW OK"\nexit 0')
+        reviewer = write_fake_harness(
+            self.repo.parent / "fake_code.sh", 'echo "FAKE REVIEW OK"\necho "Verdict: PASS"\nexit 0'
+        )
         code, _out, err = self.run_cli_in_repo(
             [
                 "review",

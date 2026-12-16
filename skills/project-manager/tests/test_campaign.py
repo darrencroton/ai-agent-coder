@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,16 @@ def _alive(pid: int) -> bool:
         return False
     state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], text=True, capture_output=True, check=False).stdout
     return bool(state.strip()) and not state.strip().startswith("Z")
+
+
+def _spawn_stand_in(test: unittest.TestCase, path: Path) -> subprocess.Popen:
+    """A shell whose command line names `path`, in a process group of its own that the test kills."""
+    process = subprocess.Popen(
+        ["sh", "-c", "sleep 120 & wait", "stand-in", str(path)], start_new_session=True, stdout=subprocess.DEVNULL
+    )
+    test.addCleanup(process.wait)
+    test.addCleanup(os.killpg, process.pid, signal.SIGKILL)
+    return process
 
 
 def _child_tmux(socket: str, *args: str) -> subprocess.CompletedProcess:
@@ -699,6 +710,35 @@ class TestManifestErrors(CampaignTestCase):
         self.assertIn(f"tmux server {CHILD_SOCKET} could not be confirmed killed (probe failed)", out)
         self.assertNotIn("killed tmux server", out)
 
+    @unittest.skipUnless(_HAS_TMUX, "tmux is required to host the marked server")
+    def test_stop_child_lists_a_process_that_outlives_the_child_and_leaves_it_running(self) -> None:
+        """A stand-in step started inside a node ran for 22 hours after its node was stopped: the stop says so."""
+        self.worktree.mkdir()
+        self._write_manifest("campaign-node-1-000000")
+        started = _child_tmux(CHILD_SOCKET, "new-session", "-d", "-s", "campaign-node-1-000000", "sleep 120")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        sessions.set_server_environment(CHILD_SOCKET, "PM_CHILD_WORKTREE", str(self.worktree.resolve()))
+        stand_in = _spawn_stand_in(self, self.worktree.resolve())
+        code, out, err = self.run_cli(["stop-child", "--worktree", str(self.worktree), "--reason", "test"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("leftover processes: 1 found", out)
+        self.assertIn("they were left running", out)
+        self.assertIn(f"pid {stand_in.pid} started ", out)
+        self.assertTrue(_alive(stand_in.pid), "the scan reports and never kills")
+
+    @unittest.skipUnless(_HAS_TMUX, "stop-child lists the manifest's server first")
+    def test_stop_child_says_so_when_no_process_is_found_and_when_the_scan_cannot_be_made(self) -> None:
+        self.worktree.mkdir()
+        self._write_manifest("campaign-node-1-000000")
+        code, out, err = self.run_cli(["stop-child", "--worktree", str(self.worktree), "--reason", "test"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("leftover processes: none found whose command line names the node worktree\n", out)
+        with mock.patch.object(campaign, "find_leftover_processes", return_value=([], "ps could not be run: denied")):
+            code, out, err = self.run_cli(["stop-child", "--worktree", str(self.worktree), "--reason", "again"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("leftover processes: the scan could not be made (ps could not be run: denied)", out)
+        self.assertNotIn("none found", out)
+
     @unittest.skipUnless(_HAS_TMUX, "tmux is required for a pane to capture")
     def test_wait_child_reports_a_pane_live_file_that_could_not_be_written(self) -> None:
         self.worktree.mkdir()
@@ -742,6 +782,158 @@ class TestManifestErrors(CampaignTestCase):
         self.assertIn("no live child session", err)
         self.assertEqual(sorted(os.listdir(question.parent)), before)
         self.assert_socket_untouched()
+
+
+_PS_HEADER = "  PID  PPID STARTED COMMAND"
+
+
+def _ps_row(pid: int, ppid: int, command: str, started: str = "Tue Dec 15 19:40:12 2026") -> str:
+    return f"{pid} {ppid} {started} {command}"
+
+
+class TestFindLeftoverProcesses(unittest.TestCase):
+    """The scan of the process table `stop-child` makes for what outlived its child."""
+
+    def scan(self, rows: list[str], paths: list[str], *, own_pid: int) -> tuple[list[int], str | None]:
+        done = subprocess.CompletedProcess(["ps"], 0, stdout="\n".join(rows) + "\n", stderr="")
+        with (
+            mock.patch.object(campaign.subprocess, "run", return_value=done),
+            mock.patch.object(campaign.os, "getpid", return_value=own_pid),
+        ):
+            found, error = campaign.find_leftover_processes(paths)
+        return [process.pid for process in found], error
+
+    def test_a_process_naming_the_worktree_or_the_temp_dir_is_listed_and_one_naming_a_sibling_is_not(self) -> None:
+        worktree, tmpdir = "/work/camp-n3-checks", "/tmp/pm-sandbox-n3"
+        rows = [
+            _ps_row(10, 1, "/sbin/launchd"),
+            # The shell that ran stop-child, this process's parent, and this process itself.
+            _ps_row(20, 10, f"zsh -c python3 pm.py stop-child --worktree {worktree}"),
+            _ps_row(30, 20, f"python3 pm.py stop-child --worktree {worktree}"),
+            # A stand-in step left running, and one that names only the temp dir.
+            _ps_row(41001, 1, f"python3 -m unittest {worktree}/tests/test_drive.py"),
+            _ps_row(41004, 41001, f"sh -c wait --tmp={tmpdir}/x"),
+            # Other nodes' and other names' paths are not this child's.
+            _ps_row(50, 1, f"python3 {worktree}-2/run.py"),
+            _ps_row(51, 1, f"python3 /other{worktree}/run.py"),
+            _ps_row(52, 1, f"python3 {tmpdir}.old/x"),
+        ]
+        pids, error = self.scan(rows, [worktree, tmpdir], own_pid=30)
+        self.assertEqual((pids, error), ([41001, 41004], None))
+
+    def test_a_path_is_a_whole_path_never_part_of_another_directory_name(self) -> None:
+        worktree = "/work/camp-n3"
+        found = [
+            f"python3 {worktree}/run.py",
+            f"sh -c 'cd {worktree}'",
+            f"tool --root={worktree}",
+            f"tool PATH={worktree}:/usr/bin",
+            f"tool {worktree}",
+            # `ps` prints a newline inside an argument as \012.
+            f"sh -c cd {worktree}\\012python3 x",
+            f"sh -c cd /tmp\\012{worktree}/run.sh",
+            f"sh -c cd {worktree}&&true",
+            f"sh -c 'cd {worktree};true'",
+        ]
+        missed = [
+            f"python3 {worktree}+audit/run.py",
+            f"python3 {worktree}-2/run.py",
+            f"python3 {worktree}_old/run.py",
+            f"python3 {worktree}.bak/run.py",
+            f"python3 {worktree}x",
+            f"python3 /backup@{worktree}/run.py",
+            f"python3 /other{worktree}/run.py",
+        ]
+        rows = [_ps_row(100 + i, 1, command) for i, command in enumerate([*found, *missed])]
+        pids, error = self.scan(rows, [worktree], own_pid=1)
+        self.assertEqual((pids, error), ([100 + i for i in range(len(found))], None))
+
+    def test_the_spellings_searched_are_absolute_and_alias_only_the_same_directory(self) -> None:
+        directory = Path(tempfile.mkdtemp(prefix="pm-spelling-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        # A relative spelling names no directory: stopping `--worktree .` must not search for `.`.
+        spellings = campaign._spellings(Path("."), directory)
+        self.assertNotIn(".", spellings)
+        self.assertTrue(all(os.path.isabs(spelling) for spelling in spellings))
+        self.assertIn(str(directory.resolve()), spellings)
+        # Different directories are never aliases of each other, on any platform.
+        self.assertEqual(campaign._spellings(Path("/private/work/camp-n3")), ["/private/work/camp-n3"])
+        self.assertEqual(campaign._spellings(Path("/work/camp-n3")), ["/work/camp-n3"])
+
+    @unittest.skipUnless(os.path.realpath("/tmp") == "/private/tmp", "macOS aliases /tmp and /var under /private")
+    def test_a_macos_private_alias_is_searched_where_it_names_the_same_directory(self) -> None:
+        self.assertEqual(
+            campaign._spellings(Path("/private/tmp/pm-sandbox-probe")),
+            ["/private/tmp/pm-sandbox-probe", "/tmp/pm-sandbox-probe"],
+        )
+        self.assertIn("/private/var/folders/x/T/pm", campaign._spellings(Path("/var/folders/x/T/pm")))
+        # A process naming `/tmp/...` is found when the path arrives resolved, as the sandbox's does.
+        rows = [_ps_row(7, 1, "sh -c sleep /tmp/pm-sandbox-probe/x"), _ps_row(8, 1, "nvim .")]
+        paths = campaign._spellings(Path("/private/tmp/pm-sandbox-probe"))
+        self.assertEqual(self.scan(rows, paths, own_pid=1), ([7], None))
+
+    def test_a_byte_that_is_not_text_in_the_scans_own_output_never_breaks_it(self) -> None:
+        """A `ps` that emits a byte no text decoding accepts, fed through the scan's own subprocess call."""
+        row = "42 1 Tue Dec 15 19:40:12 2026 tool \\351 /work/wt/run.py"
+        with mock.patch.object(campaign, "_PS_COMMAND", ["sh", "-c", f"printf '%b\\n' '{row}'"]):
+            found, error = campaign.find_leftover_processes(["/work/wt"])
+        self.assertIsNone(error)
+        self.assertEqual([process.pid for process in found], [42])
+        self.assertIn("\ufffd", found[0].command)
+
+    def test_a_byte_that_is_not_text_in_any_process_never_breaks_the_scan(self) -> None:
+        directory = Path(tempfile.mkdtemp(prefix="pm-bytes-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        # An unrelated process, as any process on the machine may be, holding an undecodable byte.
+        stranger = subprocess.Popen(
+            ["sh", "-c", "sleep 120 & wait", "stand-in", b"\xe9\xff-not-text"],
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+        )
+        self.addCleanup(stranger.wait)
+        self.addCleanup(os.killpg, stranger.pid, signal.SIGKILL)
+        named = _spawn_stand_in(self, directory)
+        found, error = campaign.find_leftover_processes([str(directory)])
+        self.assertIsNone(error)
+        self.assertEqual([process.pid for process in found], [named.pid])
+
+    def test_the_start_time_and_command_are_kept_whole(self) -> None:
+        row = _ps_row(7, 1, "sh -c 'sleep 9; echo /work/wt'", started="Mon Dec 14 08:05:09 2026")
+        done = subprocess.CompletedProcess(["ps"], 0, stdout=row + "\n", stderr="")
+        with mock.patch.object(campaign.subprocess, "run", return_value=done):
+            found, error = campaign.find_leftover_processes(["/work/wt"])
+        self.assertIsNone(error)
+        self.assertEqual(
+            found,
+            [
+                campaign.LeftoverProcess(
+                    pid=7, started="Mon Dec 14 08:05:09 2026", command="sh -c 'sleep 9; echo /work/wt'"
+                )
+            ],
+        )
+
+    def test_a_ps_that_cannot_run_is_said_and_never_read_as_none(self) -> None:
+        for label, kwargs in {
+            "missing": {"side_effect": FileNotFoundError("ps")},
+            "hung": {"side_effect": subprocess.TimeoutExpired("ps", 10)},
+            "denied": {
+                "return_value": subprocess.CompletedProcess(["ps"], 1, stdout="", stderr="ps: operation not permitted")
+            },
+            "empty": {"return_value": subprocess.CompletedProcess(["ps"], 0, stdout="", stderr="")},
+        }.items():
+            with self.subTest(label), mock.patch.object(campaign.subprocess, "run", **kwargs):
+                found, error = campaign.find_leftover_processes(["/work/wt"])
+            self.assertEqual(found, [])
+            self.assertIsNotNone(error)
+
+    def test_a_real_process_naming_the_path_is_found_by_the_real_ps(self) -> None:
+        directory = Path(tempfile.mkdtemp(prefix="pm-leftover-"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        stand_in = _spawn_stand_in(self, directory)
+        found, error = campaign.find_leftover_processes([str(directory)])
+        self.assertIsNone(error)
+        self.assertEqual([process.pid for process in found], [stand_in.pid])
+        self.assertIn(str(directory), found[0].command)
 
 
 class TestExcludeHandoff(PmTestCase):
@@ -1931,6 +2123,8 @@ class TestStopChildSandboxTeardown(SandboxLaunchTestCase):
         self.assertEqual(code, 0, out)
         self.assertIn(f"removed sandbox temp dir {self.tmpdir}\n", out)
         self.assertFalse(self.tmpdir.exists())
+        # A sandboxed child's scan covers its temp dir as well as its worktree.
+        self.assertIn("names the node worktree or its sandbox temp dir", out)
 
     def test_a_teardown_that_raises_exits_2_naming_the_failure(self) -> None:
         self.write_record()

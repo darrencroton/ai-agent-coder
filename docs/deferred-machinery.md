@@ -61,7 +61,7 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Evidence:** the sage26 ledger (54 runs, 100 windows; a copy is at `/Volumes/Internal/results/sage26-campaign/toolkit-ledger/`, rendered by `pm ledger render --run-tag campaign/sage26`). Code review: claude opus-5-5 high 146 commissions, 3 failed, mean 1.88, won 181 of 229 panel pairs, median 245 s; codex gpt-6.1-sol high 93, 14 failed on usage limits, 1.24, won 23 of 157; opencode deepseek-v4.1-flash max 86, 17 failed, 1.61, median 1,033 s; opencode qwen3.8-flash xhigh 70, 0 failed, 1.46; opencode adacs/qwen 13, 1 failed, 1.00, won 0 of 24. Drift audit: sonnet-5-5 high 79, 0 failed, 1.82, median 120 s; deepseek 68, 1 failed, 1.91, median 793 s. Developers: opus high on hard slices 11 of 57 accepted without a steer; sonnet medium on easy slices 28 of 32. Plan review, surveys and the acceptance audit ran on codex outside the ledger and found the real defects (two runner defects, one plan-wording defect, two scope blockers).
 - **The advice, as the sage26 review gave it:** code panel opus high first seat, deepseek-v4.1-flash max second with one retry then qwen3.8-flash xhigh, adacs/qwen dropped, codex sol only as a third seat on instrument nodes and for the acceptance audit; plan review on a Claude seat other than the plan's author, codex sol for instrument plans and the first round of each physics node; drift audit sonnet high; Developers opus high hard, sonnet high moderate, sonnet medium easy and evidence nodes.
 - **Revisit when:** every campaign; the next campaign's ledger supersedes these figures.
-- **History:** 2026-11-08 recorded (sage26 item 13).
+- **History:** 2026-11-08 recorded (sage26 item 13); 2026-12-16 lab-ladder added: every blocking finding of 31 (all upheld) came from codex `gpt-6.2-sol` high, as auditor, attacker or challenger, while all 47 plan-review rounds ran on one claude seat (`claude-sonnet-5-5` high) and none caught an instrument flaw, so a new check wants one read by a model family other than the CM's and the plan reviewer's (now in `references/campaign-mode.md` *Nodes*); the second code reviewer `opencode-go/deepseek-v4.1-flash` (max) ended part-way with exit 0 three times (E4 for the two in n2-reduce slice 1; the n3-checks slice 1 review event for the third; reports of 519, 88 and 331 bytes) and was replaced by `opencode-go/qwen3.8-flash`.
 
 ### Tracking `TMPDIR` across CM restarts
 
@@ -97,7 +97,7 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Held because:** the skeleton is capture-only and judges capture, never outcome; it is one campaign's runner; and the cause of the audit failures, controls missing at the wrong grain, is answered by the *Trust before use* text in `references/campaign-mode.md` *Validation*.
 - **Done instead:** that text.
 - **Revisit when:** a second campaign writes the same gate into its runner.
-- **History:** 2026-11-18 proposed (lab-families N13) and held.
+- **History:** 2026-11-18 proposed (lab-families N13) and held; 2026-12-16 lab-ladder wrote no gate into its runner; its control failure was a known-bad control that counted as passed on any of several reasons (n10-same), which *Trust before use* now answers (a known-bad control fails for the planted fault alone), so the trigger is not met.
 
 ### `observe --wait` ignoring a `result.json` left from before a steer
 
@@ -112,8 +112,9 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Proposed:** the plan-review request asks, for an evidence node, that every comparator has its good and bad control.
 - **Evidence:** lab-build E43 and D17: a clause survived six review rounds, and no round noticed that two comparators lacked controls.
 - **Held because:** the gaps were in what the value map was asked to cover, which *Trust before use* now scopes; a reviewer checklist would repeat that contract in a second home.
+- **Done instead:** 2026-12-16: a script that introduces a comparison or verdict, or computes a number a report quotes, is read before its node launches by one task node on a seat of a model family other than the CM's and the plan reviewer's, given the script and the one question "could it pass, or the number be wrong, with the claim false?" (`references/campaign-mode.md` *Nodes*), which puts the second reader on the script and not on a checklist about it (`review-plan` sends the plan, never the script).
 - **Revisit when:** a campaign's value map was complete and plan review still passed an uncontrolled comparator.
-- **History:** 2026-11-19 proposed (lab-build E43) and held.
+- **History:** 2026-11-19 proposed (lab-build E43) and held; 2026-12-16 lab-ladder: the value map was complete and plan review still passed flawed comparison scripts: n8-answers cleared in one round and n9-loader in two, 47 rounds in all on one model family (the CM on `claude-opus-5-5`, the plan reviewer on `claude-sonnet-5-5`), and the auditor on another broke both; two attacks on n10-same's scripts took about ten minutes and found nine holes. What was missing was a reader from another model family, not a comparator checklist, so the proposal stays held and the second-family read of the script is the contract's answer.
 
 ### `launch-child` and `stop-child` options for the CM's per-node steps
 
@@ -121,7 +122,7 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Evidence:** lab-build E42: the CM repeated four small steps at every node launch and close (one, the ref-directory check, is answered by `campaign-preflight`'s ref-packing todo, see *Built*).
 - **Held because:** each is small, and their contents vary by campaign (which files a snapshot excludes, which artifacts a receipt hashes); the CM's own judgement is the cheaper home.
 - **Revisit when:** a missed step costs a node or a receipt.
-- **History:** 2026-11-19 proposed (lab-build E42) and held.
+- **History:** 2026-11-19 proposed (lab-build E42) and held; 2026-12-16 lab-ladder left 12 trust entries for node worktrees whose directories were gone in `~/.claude.json` (D1), plus 95 from earlier campaigns. A stale entry costs no node or receipt, so the trust-entry option stays held: the launcher now gives the permission itself and the CM removes the entries it added at the close (`references/campaign-mode.md` *After sign-off*). `stop-child`'s own change after that campaign is the leftover-process scan (see *Built*).
 
 ### Clock-stamped times in `work.md`
 
@@ -151,7 +152,7 @@ Proposals declined with a reason that does not depend on evidence growing. Each 
 - **Proposed:** a probe of each reviewer seat in `campaign-preflight` or before a review cluster, so a dead key or an exhausted limit is found before a commission.
 - **Evidence:** shakedown: an expired OpenCode key found at the first review; sage26: 35 of 408 code-review commissions failed, 14 on usage limits.
 - **Closed because:** composing a one-shot prompt per harness duplicates the reviewer launch path (one source of truth), and a probe that passed would not have prevented the capacity exits and timeouts minutes later. The failure class and bounded re-commission in `pm.py review --fallback` address what actually happened.
-- **History:** 2026-10-25 declined (shakedown D3); 2026-11-08 declined again (sage26).
+- **History:** 2026-10-25 declined (shakedown D3); 2026-11-08 declined again (sage26); 2026-12-16 lab-ladder (E4): a reviewer ended part-way with exit 0 three times, which a probe would not have caught either; `review` now classes a report with no verdict as `incomplete` and the fallback seat engages (see *Built*).
 
 ### A dossier sidecar and renderer
 
@@ -178,7 +179,7 @@ Proposals declined with a reason that does not depend on evidence growing. Each 
 ### `launch-child --plan-review <output>` refusing unless the review begins `RESULT: clean`
 
 - **Closed because:** it couples the toolkit to a delegate prompt's output format and mechanises a judgement gate the acceptance audit already backstops (principle 2 cuts both ways: no determinism dressed over judgement). `pm.py review-plan` now builds and records the round, and fails on an empty or incomplete report, but the clean-or-revise reading stays the CM's.
-- **History:** 2026-10-25 declined (shakedown D2).
+- **History:** 2026-10-25 declined (shakedown D2); 2026-12-16 checked, not reopened, for lab-ladder: four plan-review reports (n3-checks rounds 5 and 6, n4-figures round 2, n9-loader round 1) open with narration and carry `RESULT:` on line 3, before the first `SECTION:`, and `review-plan` reads each as the contract says (the lab-universe E1 fix); the clean-or-revise reading stays the CM's. The missing-verdict failure of that campaign was a slice review's, a different layer (see *Built*).
 
 ### `launch-child` scrubbing or recording the inherited environment
 
@@ -251,3 +252,13 @@ Proposals that were first held or declined and later built when the evidence cha
 ### `check-plan` warning on dossier paths a sandboxed child cannot read
 
 - **Built 2026-11-23** after uchuu-trees (E34, E38): a sandboxed child reads only its own node directory, and 3 of the campaign's 4 child questions were about a dossier file a node plan relied on (verify2's `match.json`, dupaudit's `setup.sh`). For a plan at `<dossier>/nodes/<node>/plan.md` with `<dossier>/brief.md` present, `check-plan` prints one warning naming each existing backtick-quoted file under the dossier but outside `nodes/<node>/` (skipping one that also exists in the node directory or in `--repo`, and directories, which plans name to describe the dossier); the warning is a heuristic reading of the plan's text and never changes the exit status. The rule it serves, copy such a file into the node directory, is in `references/campaign-mode.md` *Nodes*.
+
+### A review with no verdict is a failed review
+
+- **Seen 2026-12-16** (lab-ladder E4): a code reviewer (`opencode-go/deepseek-v4.1-flash`, effort max) ended part-way with exit 0 twice in n2-reduce slice 1 (reports of 519 and 88 bytes, which E4 records) and once in n3-checks slice 1 (331 bytes, which E4 does not and that slice's review event under `validation/n3-checks/` does), and the toolkit recorded all three as completed reviews; only the child PM's reading showed they were cut short, and 19 minutes went on the first two.
+- **Built the same day** in `pm_lib/review.py`, the layer that records a commission: a report that exits 0 without a verdict (`report_verdict`: a `Verdict` label, with an optional section number and the qualifiers reviewers add, with PASS WITH RISKS, PASS, FAIL or BLOCKED on its line or in its section up to the next heading, the last one standing; block quotes, fenced code (a fence holding the report itself is read) and the template's slash-separated list of choices skipped; in a code review a label qualified `authorization` or `drift audit` is another report's gate and does not count; checked against lab-ladder's 26 distinct slice-review reports, 20 accepted, the 6 rejected all cut short or empty) is a `review-failed` event of the new class `incomplete`, beside `empty`, so a wait may clear it, it earns one same-seat retry and then the `--fallback` seat, and the leaderboard counts it by class. It is a verdict-presence check only, kept permissive because a false rejection (a complete review sent to retry, a mandatory review unrecordable) costs more than a false acceptance: a drift audit states its verdict first, so one cut off after its gate passes it, prose inside a verdict section that withholds a verdict ("I cannot report PASS until they do") passes too, and a report's being complete or right is PM's reading. The reviewer prompt says a report without a verdict is recorded as failed and may be commissioned again, and a reviewer that cannot review says so with the reason and states a verdict only where its skill has one for that case. The orchestrator's `SECTION:`/`state=incomplete` contract was not extended to these launches: `review` shares no code with the orchestrator, and the two skills' output is Markdown headings, so a second contract would be a second source of truth.
+
+### `stop-child` lists the processes that outlive the child
+
+- **Seen 2026-12-16** (lab-ladder, the post-campaign review, node n3-checks): a unit test's stand-in process and its parent, started inside the node's sandbox, ran for 22 hours after the node was stopped and its worktree and sandbox temp directory removed; nothing the toolkit records names such a process.
+- **Built the same day** in `pm_lib/campaign.py` (`find_leftover_processes`): after everything else `stop-child` scans `ps` for processes whose command line names the node worktree or the child's sandbox temp dir as a whole path, excluding itself and its ancestors, and prints each (pid, start time, command) as left running, or `none found`, or that the scan could not be made. It signals nothing and leaves the exit status alone: the scan is a heuristic over command-line text, and whether a match is the child's is the CM's call.

@@ -137,6 +137,8 @@ class TestPreflight(PreflightTestCase):
         self.assertIn(f"integration checkout {checkout} is on integration/t at its head", out)
         self.assertIn("setup.sh runs in a fresh worktree and leaves it clean", out)
         self.assertIn("note  trust: a harness that asks per linked worktree", out)
+        self.assertIn("the CM adds those entries only under the permission its launcher gives or has it ask for", out)
+        self.assertNotIn("asks the owner once", out)
         self.assertIn("note  VIRTUAL_ENV=/somewhere/venv is set and every seat inherits it", out)
         self.assertEqual(self._git("worktree", "list", "--porcelain").stdout.count("worktree "), 2)
         self.assertNotIn("scaffold", self._git("status", "--short").stdout)

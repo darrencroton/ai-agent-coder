@@ -278,12 +278,12 @@ def _tail(path: Path, max_chars: int = _STDERR_TAIL_CHARS) -> str:
 # --- failure classes ------------------------------------------------------
 #
 # Why a commission failed decides whether trying again can help: a wait may
-# clear a capacity failure, a timeout, an empty report or an exit nothing
+# clear a capacity failure, a timeout, an empty or incomplete report or an exit nothing
 # recognised, but never a spent usage limit or an expired login, which only
 # another seat gets past. `FAILURE_CLASSES` is also the leaderboard's display
 # order; any other `review-failed` reason (`exit <N>`) is unclassified there.
 
-FAILURE_CLASSES = ("limit", "auth", "capacity", "timeout", "empty")
+FAILURE_CLASSES = ("limit", "auth", "capacity", "timeout", "empty", "incomplete")
 # The classes no wait clears: they skip the same-seat retry.
 _NO_WAIT_CLASSES = frozenset({"limit", "auth"})
 # Seconds before a seat is tried again after a failure a wait may clear. A
@@ -335,7 +335,101 @@ _FAILURE_PATTERNS = tuple(
 )
 
 
-def classify_failure(stderr_text: str, *, timed_out: bool, returncode: int | None, empty: bool) -> str:
+# The verdict a review report states, as `code-review` (a `## Verdict` section) and `drift-audit` (a
+# `- Verdict:` line in its gate) ask for it. The label opens a line stripped of Markdown emphasis,
+# list and heading marks, with an optional section number and the qualifiers reviewers add
+# (`Authorization verdict`, `Code Review Verdict`).
+_VERDICT_WORD = r"PASS WITH RISKS|PASS|FAIL|BLOCKED"
+_VERDICT_LABEL_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)*[.)]?\s+)?(?P<qualifiers>(?:(?:final|overall|authorization|drift audit|review|code review)\s+)*)"
+    r"verdict\b",
+    re.IGNORECASE,
+)
+# A verdict leads its text (`Verdict: Pass with risks`, in any case) or is written in capitals.
+_VERDICT_LEADING_RE = re.compile(rf"^[\s:.=\-\u2013\u2014]*({_VERDICT_WORD})\b", re.IGNORECASE)
+_VERDICT_CAPITALS_RE = re.compile(rf"\b({_VERDICT_WORD})\b")
+# The skill's own template line offers every verdict as a slash-separated choice directly after the label.
+_VERDICT_CHOICES_RE = re.compile(
+    rf"^[\s:.=\-\u2013\u2014]*(?:{_VERDICT_WORD})(?:\s*/\s*(?:{_VERDICT_WORD}))+\b", re.IGNORECASE
+)
+_FENCE_RE = re.compile(r"^(```+|~~~+)\s*(\S*)")
+_HEADING_RE = re.compile(r"^#{1,6}\s")
+_MARKUP = str.maketrans("", "", "*_`")
+
+
+def _readable_lines(report: str) -> list[str]:
+    """The report's stripped lines less block quotes and fenced code, except a
+    fence that holds the report itself (a `md` or `markdown` fence, or one with
+    a Markdown heading in it), which is read as the text it is."""
+    lines = report.splitlines()
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index].strip()
+        fence = _FENCE_RE.match(line)
+        if fence is None:
+            if not line.startswith(">"):
+                out.append(line)
+            index += 1
+            continue
+        end = index + 1
+        while end < len(lines) and not lines[end].strip().startswith(fence.group(1)[:3]):
+            end += 1
+        body = [row.strip() for row in lines[index + 1 : end]]
+        if fence.group(2).lower() in ("md", "markdown") or any(_HEADING_RE.match(row) for row in body):
+            out.extend(row for row in body if not row.startswith(">"))
+        index = end + 1
+    return out
+
+
+def report_verdict(report: str, *, skill: str | None = None) -> str | None:
+    """The verdict a review report states (the last one), or None when it states none.
+
+    A verdict-presence check, and the caller uses the value only as that
+    (`is None`). A line opens with a `Verdict` label (`_VERDICT_LABEL_RE`)
+    and, on that line after the label or on any line of its section up to
+    the next heading, a verdict stands: PASS WITH RISKS, PASS, FAIL or
+    BLOCKED, leading the text in any case or written in capitals. Block
+    quotes and fenced code are not read (a fence that holds the report
+    itself is), and the template's slash-separated list of choices is not a
+    verdict. In a `code-review`, a label qualified by `authorization` or
+    `drift audit` is another report's gate and does not count; in a
+    `drift-audit` it is the verdict.
+
+    A false rejection costs more than a false acceptance, so what cannot be
+    decided cleanly is accepted. Known residuals: prose in a verdict section
+    that withholds a verdict ("I cannot report PASS until they do"), a drift
+    audit cut off after its gate, and a code review cut off after a bare
+    `Verdict:` line in its Authorization Status. PM reads the report either way.
+    """
+    found: str | None = None
+    lines = _readable_lines(report)
+    for index, line in enumerate(lines):
+        text = line.translate(_MARKUP).lstrip("#-+ \t")
+        match = _VERDICT_LABEL_RE.match(text)
+        if match is None:
+            continue
+        qualifiers = match.group("qualifiers").lower()
+        if skill == "code-review" and ("authorization" in qualifiers or "drift audit" in qualifiers):
+            continue
+        section = [text[match.end() :]]
+        for later in lines[index + 1 :]:
+            if later.startswith("#"):
+                break
+            section.append(later.translate(_MARKUP).lstrip("-+ \t"))
+        for candidate in section:
+            if _VERDICT_CHOICES_RE.match(candidate):
+                continue
+            hit = _VERDICT_LEADING_RE.match(candidate) or _VERDICT_CAPITALS_RE.search(candidate)
+            if hit is not None:
+                found = hit.group(1).upper()
+                break
+    return found
+
+
+def classify_failure(
+    stderr_text: str, *, timed_out: bool, returncode: int | None, empty: bool, incomplete: bool = False
+) -> str:
     """The class of one failed commission: one of `FAILURE_CLASSES`, or
     `exit <N>` when nothing recognised it.
 
@@ -344,8 +438,8 @@ def classify_failure(stderr_text: str, *, timed_out: bool, returncode: int | Non
     searched for a usage limit, then a login failure, then a capacity
     failure, and only then does the process outcome decide. Text comes first
     because a reviewer that hits a limit can also run on until it times out
-    or exit 0 having written nothing, and the limit is what a wait cannot
-    clear. A wrong class costs at most one retry: a same-seat retry that
+    or exit 0 having written nothing or stopped part-way, and the limit is
+    what a wait cannot clear. A wrong class costs at most one retry: a same-seat retry that
     could not help, or one that was skipped.
     """
     tail = stderr_text[-_CLASSIFY_TAIL_CHARS:]
@@ -356,6 +450,8 @@ def classify_failure(stderr_text: str, *, timed_out: bool, returncode: int | Non
         return "timeout"
     if empty:
         return "empty"
+    if incomplete:
+        return "incomplete"
     return f"exit {returncode}"
 
 
@@ -719,11 +815,17 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
 
     # A reviewer that exits 0 having written nothing (one died mid-investigation
     # in the shakedown) is a failed review, not a blank one that would satisfy
-    # the freshness check; it is read like a non-zero exit, via its stderr.
-    empty = not failed and not report_original.read_text(encoding="utf-8", errors="replace").strip()
-    if failed or empty:
+    # the freshness check; so is one that stopped part-way (lab-ladder: reports
+    # of 519 and 88 bytes, exit 0) and so holds no verdict. Each is read like a
+    # non-zero exit, via its stderr.
+    report_text = "" if failed else report_original.read_text(encoding="utf-8", errors="replace")
+    empty = not failed and not report_text.strip()
+    incomplete = not failed and not empty and report_verdict(report_text, skill=skill) is None
+    if failed or empty or incomplete:
         stderr_tail = _tail(stderr_path)
-        failure_class = classify_failure(stderr_tail, timed_out=timed_out, returncode=returncode, empty=empty)
+        failure_class = classify_failure(
+            stderr_tail, timed_out=timed_out, returncode=returncode, empty=empty, incomplete=incomplete
+        )
         data: dict[str, Any] = {
             "skill": skill,
             "tool": seat.tool,
@@ -746,9 +848,15 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
             # The class replaced the old `exit <N>` reason; the code itself is kept.
             data["exit_code"] = returncode
             message = f"reviewer command failed (exit {returncode}): {stderr_tail}"
-        else:
+        elif empty:
             note = f"{skill} via {seat.tool} exited 0 with an empty report"
             message = "exited 0 but wrote an empty report: read its stderr, then re-commission the review"
+        else:
+            note = f"{skill} via {seat.tool} exited 0 with a report that holds no verdict"
+            message = (
+                f"exited 0 but its report holds no verdict, so it may have stopped part-way: read the report "
+                f"({report_original}) and its stderr, then re-commission the review"
+            )
         state_mod.append_event(run_dir, "review-failed", slice_id=slice_id, note=note, data=data)
         return FailedCommission(
             review_id=f"review-{seq}",
@@ -891,10 +999,10 @@ def run_review(
     prerequisites, the plan and both seats are checked once, before the
     first commission.
 
-    A failed commission (timeout, non-zero exit, empty report) is classed by
+    A failed commission (timeout, non-zero exit, an empty report or one with no verdict) is classed by
     `classify_failure` and recorded as a `review-failed` event; what follows
     it is fixed, never chosen per call. A failure a wait may clear
-    (`capacity`, `timeout`, `empty`, or an unclassified `exit <N>`) earns one
+    (`capacity`, `timeout`, `empty`, `incomplete`, or an unclassified `exit <N>`) earns one
     more commission on the same seat after `RETRY_WAIT_SECONDS`; a `limit` or
     `auth` failure, which no wait clears, skips that retry. Whatever is still
     failing then gets one commission on `fallback` (tool, model, effort),

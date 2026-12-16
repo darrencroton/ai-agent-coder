@@ -49,6 +49,7 @@ nodes/*/reviews/*/orchestrator/
 - Campaign toolkit: <checkout path> at `<commit>`
 - <reference>: <repository or path> at <SHA>
 - <method toolkit, if nodes load one>: <checkout path> at <commit>; the skills or reader briefs nodes may load (not checked by `campaign-preflight`: the CM reads them at this commit)
+- Toolchain: <compiler and linker versions every build checks against this pin, held by the owner switching off their automatic updates for the campaign's length; none if no node builds>
 - <owner script>: `<file>` in this dossier, SHA-256 `<digest of the file, from shasum -a 256>`, copied byte for byte into each node that runs it
 - Previous <what it pinned>: `<file>`, SHA-256 `<superseded digest>` (optional history of a re-pin; `campaign-preflight` checks every other pin line and skips an item that opens with `Previous`)
 
@@ -83,7 +84,7 @@ nodes/*/reviews/*/orchestrator/
 
 For a documentation target in the Targets table, each measured statement names its record (the receipt or evidence entry) as it is written, so the acceptance claims read is a lookup.
 
-A target whose findings quote numbers says which of them need a controlled instrument: those a target or verdict rests on. The campaign's own record (run times, review rounds, questions, change sizes) is quoted from `pm dossier counts`, so a brief that makes every quoted number an instrument makes each of those one too ([campaign-mode.md](campaign-mode.md) *Trust before use*). A brief whose verdicts rest on confirming runs names the data they hold out (*A holdout stays unseen*).
+A target whose findings quote numbers says which of them need a controlled instrument: those a target or verdict rests on. The campaign's own record (run times, review rounds, questions, change sizes) is quoted from `pm dossier counts`, so a brief that makes every quoted number an instrument makes each of those one too ([campaign-mode.md](campaign-mode.md) *Trust before use*). A brief whose verdicts rest on confirming runs names the data they hold out (*A holdout stays unseen*). A target that compares runs compares their outputs by content; a build product's digest is an object of proof only when the build product itself is the claim. A brief may grant the Campaign Manager standing authority for natural or obvious choices; [campaign-mode.md](campaign-mode.md) *Purpose and authority* gives its bounds and how a use is recorded.
 
 ## `work.md`
 
@@ -163,6 +164,7 @@ The receipt shape:
 - Measured product SHA: <SHA>
 - Instrument version: <version or SHA>
 - Configuration: <configuration>
+- Toolchain: <the versions the node's build recorded, for a node that builds>
 - Command: <command>
 - Outcome: pass | fail | error
 - Artifact hashes: <artifact>: <sha256> (a copy is in artifacts/), or <artifact>: not retained

@@ -1401,6 +1401,78 @@ def _note_child(worktree: Path, directory: Path, session: str, text: str) -> Ans
 # --- stop-child -----------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class LeftoverProcess:
+    pid: int
+    started: str
+    command: str
+
+
+_PS_TIMEOUT_SECONDS = 10
+_PS_COMMAND = ["ps", "-axww", "-o", "pid=,ppid=,lstart=,command="]
+# `pid ppid lstart command`, `lstart` being five words as in "Tue Dec 15 19:40:12 2026".
+_PS_ROW_RE = re.compile(r"^\s*([0-9]+)\s+([0-9]+)\s+(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.*)$", re.ASCII)
+
+
+def find_leftover_processes(paths: Sequence[str]) -> tuple[list[LeftoverProcess], str | None]:
+    """The processes whose command line names one of `paths`, and why the
+    scan could not be made (None when it was).
+
+    A heuristic, and the only layer here: a process that outlives its child
+    (a test's stand-in step, say) has left no record the toolkit holds, so the
+    process table is searched for the node worktree's path and the sandbox
+    temp dir's. A path
+    counts only as a whole path (not a prefix of a longer name), so one node's
+    path does not name another's. This process and its ancestors are never
+    listed, since the shell that ran `stop-child` names the worktree too.
+    Nothing is signalled: whether a match is the child's is the CM's call.
+    Fails soft: a `ps` that is missing, denied or hangs gives an error text,
+    never an exception.
+    """
+    if not paths:
+        return [], None
+    try:
+        done = subprocess.run(
+            _PS_COMMAND,
+            capture_output=True,
+            text=True,
+            # Any process on the machine may hold a byte that is not text.
+            errors="replace",
+            timeout=_PS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [], f"ps could not be run: {exc}"
+    if done.returncode != 0:
+        return [], f"ps exited {done.returncode}: {(done.stderr.strip() or 'no output')[:200]}"
+    rows: dict[int, tuple[int, str, str]] = {}
+    for line in done.stdout.splitlines():
+        row = _PS_ROW_RE.match(line)
+        if row is not None:
+            rows[int(row.group(1))] = (int(row.group(2)), row.group(3), row.group(4))
+    if not rows:
+        return [], "ps listed no process"
+    excluded: set[int] = set()
+    pid = os.getpid()
+    while pid in rows and pid not in excluded:
+        excluded.add(pid)
+        pid = rows[pid][0]
+    excluded.add(os.getpid())
+    # A whole path: it opens the text, follows white space, a quote, `=`, `:` or the `\012` that `ps` prints
+    # for a newline, and is not followed by a character that goes on to name another directory (`wt-2`,
+    # `wt+audit`, `wt.bak`, `wt_old`). A comma after it is left to the heuristic: `wt,audit/` matches.
+    pattern = re.compile(
+        "|".join(f"(?:^|(?<=[\\s'\":=])|(?<=\\\\012)){re.escape(path)}(?![\\w.+-])" for path in dict.fromkeys(paths)),
+        re.MULTILINE,
+    )
+    found = [
+        LeftoverProcess(pid=pid, started=started, command=command)
+        for pid, (_ppid, started, command) in sorted(rows.items())
+        if pid not in excluded and pattern.search(command)
+    ]
+    return found, None
+
+
 @dataclass
 class StopChildOutcome:
     session: str
@@ -1434,6 +1506,12 @@ class StopChildOutcome:
     branch: str | None = None
     worktree_removed: Path | None = None
     worktree_error: str | None = None
+    # Processes still running whose command line names the node worktree or,
+    # for a sandboxed child, its temp dir (`find_leftover_processes`), what
+    # was searched for in words, and why the scan could not be made.
+    leftover: list[LeftoverProcess] = field(default_factory=list)
+    leftover_scope: str = "the node worktree"
+    leftover_error: str | None = None
 
     @property
     def archive_completed(self) -> bool:
@@ -1528,8 +1606,15 @@ def stop_child(worktree: Path, archive: Path | None = None) -> StopChildOutcome:
     directory whose record cannot be read is checked by the server mark
     alone, the server captured and killed as usual, and the directory left
     in place, with the command that removes it by hand.
+
+    Last, once the kill, the archive and the teardown are done, the process
+    table is scanned (`find_leftover_processes`) for processes whose command
+    line names the worktree or the sandbox temp dir, and they are returned
+    for the CM to judge; none is signalled and the stop's exit status ignores
+    the scan.
     """
-    worktree = worktree.expanduser().resolve()
+    given = worktree.expanduser()
+    worktree = given.resolve()
     manifest = load_manifest(worktree)
     session = manifest["session"]
     socket = manifest["socket"]
@@ -1590,6 +1675,20 @@ def stop_child(worktree: Path, archive: Path | None = None) -> StopChildOutcome:
             f"tmux server {socket} hosts sessions this child does not own: {', '.join(bystanders)}; "
             "refusing to kill the server"
         )
+    # What a process that outlived the child would name: the worktree and, for
+    # a sandboxed child, its temp dir, each as given and as resolved.
+    leftover_paths = _spellings(worktree, given)
+    leftover_scope = "the node worktree"
+    if sandboxed:
+        tmpdir = _archive_tmpdir(socket, record)
+        if tmpdir is None:
+            try:
+                tmpdir = sandbox_mod.run_tmpdir(socket)
+            except (PmError, OSError):
+                tmpdir = None
+        if tmpdir is not None:
+            leftover_paths += _spellings(tmpdir)
+            leftover_scope += " or its sandbox temp dir"
     pane_path = campaign_dir(worktree) / "pane.txt"
     pane_error: str | None = None
     # Bound before the try: a refused pane.txt raises from the presence check.
@@ -1659,6 +1758,8 @@ def stop_child(worktree: Path, archive: Path | None = None) -> StopChildOutcome:
             worktree_error = "the sandbox was not torn down, so the worktree was kept; re-run stop-child --archive"
         else:
             worktree_removed, worktree_error = _remove_worktree(worktree)
+    # Last, so what the teardown and the kill ended is not listed.
+    leftover, leftover_error = find_leftover_processes(leftover_paths)
     return StopChildOutcome(
         session=session,
         socket=socket,
@@ -1679,7 +1780,33 @@ def stop_child(worktree: Path, archive: Path | None = None) -> StopChildOutcome:
         branch=manifest["branch"],
         worktree_removed=worktree_removed,
         worktree_error=worktree_error,
+        leftover=leftover,
+        leftover_scope=leftover_scope,
+        leftover_error=leftover_error,
     )
+
+
+def _spellings(*paths: Path) -> list[str]:
+    """Each absolute path as given and as resolved, once, with macOS's
+    `/private` alias (`/var/folders/...` and `/private/var/folders/...`, `/tmp/...`)
+    added only where it names the same directory, so `/private/work/x` never
+    searches for `/work/x` and Linux gains no alias. A relative spelling (`.`)
+    is never searched: it names no directory a command line could be told apart by."""
+    found: dict[str, None] = {}
+    for path in paths:
+        for spelling in (str(path), str(path.resolve())):
+            if not os.path.isabs(spelling) or spelling == "/":
+                continue
+            found[spelling] = None
+            if spelling.startswith("/private/"):
+                alias = spelling.removeprefix("/private")
+            elif spelling.startswith(("/var/", "/tmp/", "/etc/")):
+                alias = "/private" + spelling
+            else:
+                continue
+            if os.path.realpath(alias) == os.path.realpath(spelling):
+                found[alias] = None
+    return list(found)
 
 
 def _archive_tmpdir(socket: str, record: dict[str, Any] | None) -> Path | None:

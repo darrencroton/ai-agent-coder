@@ -2646,7 +2646,9 @@ class TestSandboxedDeveloperLaunch(_SandboxedRun):
         self._git("add", "a.py")
         self._git("commit", "-q", "-m", "advance head")
         reviewer = self.repo.parent / "reviewer.sh"
-        reviewer.write_text('#!/bin/sh\necho "SANDBOX_RUNTIME=${SANDBOX_RUNTIME:-unset}"\n', encoding="utf-8")
+        reviewer.write_text(
+            '#!/bin/sh\necho "SANDBOX_RUNTIME=${SANDBOX_RUNTIME:-unset}"\necho "Verdict: PASS"\n', encoding="utf-8"
+        )
         reviewer.chmod(0o755)
         argv = ["review", "--slice", "Slice 1", "--skill", "code-review", "--tool", "faketool"]
         argv += ["--reviewer-command", str(reviewer), "--token", self.token]
