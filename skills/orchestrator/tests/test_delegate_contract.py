@@ -480,6 +480,10 @@ class DelegateContractTests(unittest.TestCase):
                     )
                     self.assertIn(f'sandbox_mode="{expected_sandbox}"', command)
                     self.assertIn('approval_policy="never"', command)
+                    # A host's own writable roots must not widen a workspace-write delegate.
+                    self.assertEqual(
+                        "sandbox_workspace_write.writable_roots=[]" in command, expected_sandbox == "workspace-write"
+                    )
 
     def test_codex_sandbox_network_profile_keeps_the_sandbox_and_the_escalation_pin_on_both_paths(self):
         os.environ[delegate_contract.CODEX_SANDBOX_ENV] = "sandbox-network"

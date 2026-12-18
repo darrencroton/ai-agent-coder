@@ -925,6 +925,10 @@ def compose_delegate_command(
             )
         else:
             command.extend(["-c", f'sandbox_mode="{sandbox}"', "-c", 'approval_policy="never"', "--skip-git-repo-check"])
+            if write:
+                # Only `workspace-write` reads this table; pin it so a host's own
+                # extra writable roots are not inherited into the delegate.
+                command.extend(["-c", "sandbox_workspace_write.writable_roots=[]"])
         if resume_session_id is None:
             command.extend(["-C", repo])
         return command
