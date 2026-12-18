@@ -70,6 +70,16 @@ nodes/*/reviews/*/orchestrator/
 ## Sandbox
 - <none, or: `sandbox.json` in this dossier, SHA-256 `<digest of the file, from shasum -a 256>`, the srt base policy every child runs under (see [sandbox.md](sandbox.md)); the section is either that pin line or `- none` alone>
 
+## Remote hosts
+- <none, or for each host other than the Campaign Manager's (see [campaign-mode.md](campaign-mode.md) *Remote hosts*):>
+- Host `<name>`: <what runs there and why; the campaign launcher's Site agents line gives its site agent's address>
+- <name> product checkout: `<absolute path on that host>`
+- <name> dossier clone: `<absolute path on that host>`
+- <name> node worktree parent: `<absolute directory on that host, trusted in each harness there>`
+- <name> results root: `<absolute directory on that host>`
+- Message channel: <how the Campaign Manager and the site agents message each other>; ACK window <duration>; resends <N>
+- Transfer remotes: product `<remote URL>`, dossier `<remote URL>`; the pushes permitted: <the integration branch and `campaign/<id>/…` branches of the product, the dossier's branch and its archive branches, or narrower>
+
 ## Budgets
 - Node budget per target: <N>; task nodes <count | do not count>; a ratchet target's budget is its planned integration heads plus one
 - Campaign-wide: <N> nodes; <spend limit>
@@ -99,9 +109,9 @@ A target whose findings quote numbers says which of them need a controlled instr
 - Watching: <for each node in flight, the `watch:` line launch-child printed, or none>
 
 ## Nodes
-| Id | Kind | Objective | Target | Dependencies | Surface | Resources | Status | Base SHA | Head SHA |
-|---|---|---|---|---|---|---|---|---|---|
-| N1 | change \| evidence \| task | <one line> | T1 | <node ids, or none> | <authorized entries> | <exclusive resources, or none> | <status> | <SHA> | <SHA> |
+| Id | Kind | Host | Objective | Target | Dependencies | Surface | Resources | Status | Base SHA | Head SHA |
+|---|---|---|---|---|---|---|---|---|---|---|
+| N1 | change \| evidence \| task | <local, or a host brief.md's Remote hosts section names> | <one line> | T1 | <node ids, or none> | <authorized entries> | <exclusive resources, or none> | <status> | <SHA> | <SHA> |
 
 ## Side records
 - <what the owner asked for>: <where it is written, or not written>

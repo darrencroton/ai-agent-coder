@@ -729,6 +729,53 @@ class TestResultsRoot(PreflightTestCase):
         self.assertIn("ready: read brief.md once more as the contract", out)
 
 
+class TestRemoteHost(PreflightTestCase):
+    """`--host` reads that host's node worktree parent and results root from the brief's Remote hosts section,
+    and only those two lines change."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host_parent = self.repo.parent / "host-worktrees"
+        self.host_results = self.repo.parent / "host-results"
+        self.write_brief(
+            extra="\n## Remote hosts\n"
+            f"- siteb node worktree parent: `{self.host_parent}`\n"
+            f"- siteb results root: `{self.host_results}`\n"
+        )
+        self._commit_dossier()
+
+    def test_the_hosts_directories_replace_the_cm_hosts(self) -> None:
+        code, out, err = self.preflight("--host", "siteb")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(f"node worktree parent {self.host_parent} exists and is writable", self.failures(out))
+        self.assertIn(f"results root {self.host_results} exists and is writable", self.failures(out))
+        self.host_parent.mkdir()
+        self.host_results.mkdir()
+        self.parent.rmdir()
+        self.results.rmdir()
+        self.assertEqual(self.preflight("--host", "siteb")[0], 0)
+        code, out, err = self.preflight("--host", "other")
+        self.assertEqual(code, 1, out + err)
+        self.assertTrue(any(f.startswith("brief names host other's node worktree parent") for f in self.failures(out)))
+        self.assertTrue(any(f.startswith("brief names host other's results root") for f in self.failures(out)))
+
+    def test_owner_launcher_and_a_bad_name_are_refused(self) -> None:
+        cases = {
+            "are the owner's steps": ("--host", "siteb", "--owner"),
+            "is not a host name": ("--host", "n t"),
+        }
+        for refusal, argv in cases.items():
+            with self.subTest(refusal):
+                code, out, err = self.preflight(*argv)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn(refusal, err)
+        code, out, err = self.preflight(
+            "--host", "siteb", "--launcher", str(self.dossier / "launcher.md"), explicit=False
+        )
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("--launcher holds the Campaign Manager's paths", err)
+
+
 class OwnerSetupCase(PreflightTestCase):
     """A campaign as the owner has it before the first launch: the dossier's brief and setup script written but
     not a repository, no integration branch or checkout, no directories. `make_fresh` takes the fixture back to

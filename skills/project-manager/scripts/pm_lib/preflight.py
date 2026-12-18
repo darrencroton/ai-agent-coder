@@ -279,7 +279,13 @@ def campaign_preflight(
     digest: str | None = None,
     harnesses: tuple[str, ...] = (),
     owner: bool = False,
+    host: str | None = None,
 ) -> list[Check]:
+    """The mechanical half of reconcile. With `host`, the check a remote host's
+    site agent runs there: the node worktree parent and the results root are
+    that host's lines in the brief's `## Remote hosts` section
+    (`- <host> node worktree parent:`, `- <host> results root:`), and every
+    other check is the same."""
     checks: list[Check] = []
 
     def ok(name: str) -> None:
@@ -750,11 +756,21 @@ def campaign_preflight(
             )
 
     # The node worktree parent, and the results root `stop-child --archive` writes each node's outputs to.
-    parent_text = _pin_line(brief, "Node worktree parent", 0)
+    # On a remote host both lines are that host's, in the Remote hosts section.
+    paths_text = brief if host is None else _section(brief, "Remote hosts") or ""
+    parent_label, results_label, section_name = (
+        ("Node worktree parent", "Results root", "Allowed paths")
+        if host is None
+        else (f"{host} node worktree parent", f"{host} results root", "Remote hosts")
+    )
+    parent_text = _pin_line(paths_text, parent_label, 0)
     parent = BACKTICKED.search(parent_text) if parent_text else None
     parent_dir: Path | None = None
     if not parent:
-        fail("brief names the node worktree parent", "write `- Node worktree parent: `<absolute dir>``")
+        fail(
+            f"brief names host {host}'s node worktree parent" if host else "brief names the node worktree parent",
+            f"write `- {parent_label}: `<absolute dir>`` under {section_name}",
+        )
     else:
         parent_dir = Path(parent.group(1)).expanduser()
         if not parent_dir.is_absolute():
@@ -763,17 +779,17 @@ def campaign_preflight(
             directory("node worktree parent", parent_dir)
         note(
             f"trust: a harness that asks per linked worktree (Claude Code does) shows a trust dialog for each new node"
-            f" worktree under {parent_dir}; the CM adds those entries only under the permission its launcher gives or has it"
-            " ask for (references/sandbox.md Troubleshooting)"
+            f" worktree under {parent_dir}; the {'site agent' if host else 'CM'} adds those entries only under the permission"
+            " its launcher gives or has it ask for (references/sandbox.md Troubleshooting)"
         )
 
-    results_text = _pin_line(brief, "Results root", 0)
+    results_text = _pin_line(paths_text, results_label, 0)
     results = BACKTICKED.search(results_text) if results_text else None
     if not results:
         fail(
-            "brief names the results root",
-            "add `- Results root: `<absolute directory>`` under Allowed paths; stop-child --archive writes each "
-            "node's outputs there",
+            f"brief names host {host}'s results root" if host else "brief names the results root",
+            f"add `- {results_label}: `<absolute directory>`` under {section_name}; stop-child --archive "
+            "writes each node's outputs there",
         )
     else:
         results_dir = Path(results.group(1)).expanduser()

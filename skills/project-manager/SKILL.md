@@ -17,7 +17,7 @@ Your job is to tell a defective *plan* from a defective *change* — gate hard o
 
 Evidence rules: the Developer's narration is a pointer, never evidence. Assess from the diff, the commit, `validation.md`, review reports, and git state. Cite what you examined in every assessment. An imperfect `result.json` with complete evidence is a noted tolerance, not a failure; a missing result or wrong-slice result is a floor failure. A missing or thin `validation.md` is *your* judgement call, not a floor failure — validate the contract's plan yourself before tolerating it, and record the tolerance.
 
-In campaign mode (Mode C) a PM, the Campaign Manager, writes node plans under an owner-approved `brief.md`, which is the only source of that authority (see [references/campaign-mode.md](references/campaign-mode.md)); the charter above binds every PM in Mode B unchanged, and its prohibitions bind the Campaign Manager too, the planning prohibition excepted.
+In campaign mode (Mode C) a PM, the Campaign Manager, writes node plans under an owner-approved `brief.md`, which is the only source of that authority (see [references/campaign-mode.md](references/campaign-mode.md)); the charter above binds every PM in Mode B unchanged, and its prohibitions bind the Campaign Manager too, the planning prohibition excepted, and the push prohibition excepted for the pushes a brief's *Remote hosts* section permits.
 
 ## The floor (mechanical, non-waivable)
 

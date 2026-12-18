@@ -47,6 +47,8 @@ _REVIEW_DEFAULT_TIMEOUT_SECONDS = 3600.0
 # indentation, while an escape sequence or carriage return could repaint the
 # reader's terminal over the report's own lines.
 _QUESTION_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f]")
+# A remote host's name as the brief's Remote hosts section writes it.
+_HOST_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 def _positive_seconds(value: str) -> float:
@@ -463,6 +465,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="NAME",
         help="a seat's harness to look for on PATH; repeatable",
+    )
+    preflight_parser.add_argument(
+        "--host",
+        metavar="NAME",
+        help="run on a remote host by its site agent: check the node worktree parent and results root that the "
+        "brief's Remote hosts section names for this host",
     )
 
     # Like the campaign commands, `dossier` takes a path and never a run or a
@@ -1438,6 +1446,18 @@ def _preflight_inputs(args: argparse.Namespace) -> preflight.PreflightInputs:
     required."""
     if args.commit and not args.owner:
         raise PmError("--commit is the owner's second step and needs --owner")
+    if args.host is not None:
+        if not _HOST_NAME_RE.fullmatch(args.host):
+            raise PmError(f"--host {args.host!r} is not a host name (letters, digits, '-' and '_')")
+        if args.owner:
+            raise PmError(
+                "--owner and --commit are the owner's steps on the Campaign Manager's host; with --host pass --digest"
+            )
+        if args.launcher:
+            raise PmError(
+                "--launcher holds the Campaign Manager's paths; with --host pass --dossier, --repo and "
+                "--integration-branch for this host"
+            )
     explicit = {
         "--dossier": args.dossier,
         "--repo": args.repo,
@@ -1507,6 +1527,7 @@ def _run_campaign_preflight(args: argparse.Namespace) -> int:
             integration_branch=inputs.integration_branch,
             worktree=inputs.worktree,
             harnesses=inputs.harnesses,
+            host=args.host,
             **extra,
         )
 
