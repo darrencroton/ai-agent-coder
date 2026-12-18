@@ -35,6 +35,7 @@ from delegate_contract import (
     DelegateContractError,
     DELEGATE_PROFILES,
     LABEL_RE,
+    codex_sandbox_profile,
     compose_delegate_command,
     load_json_object,
     render_delegate_prompt,
@@ -630,7 +631,24 @@ def command_init(args: argparse.Namespace) -> int:
 
 def command_profiles(args: argparse.Namespace) -> int:
     del args
-    print(json.dumps({"schema_version": RUN_SCHEMA_VERSION, "profiles": DELEGATE_PROFILES}, indent=2, sort_keys=True))
+    profiles = {tool: dict(entry) for tool, entry in DELEGATE_PROFILES.items()}
+    try:
+        codex_profile = codex_sandbox_profile()
+    except DelegateContractError as exc:
+        print(json.dumps({"issues": [issue.as_dict() for issue in exc.issues]}, indent=2), file=sys.stderr)
+        return 2
+    if codex_profile == "sandbox-network":
+        profiles["codex"] = {
+            "read_only_enforcement": "prompt-enforced-workspace-confined",
+            "read_write_enforcement": "mechanical-sandbox-workspace-write",
+        }
+    print(
+        json.dumps(
+            {"schema_version": RUN_SCHEMA_VERSION, "codex_sandbox": codex_profile, "profiles": profiles},
+            indent=2,
+            sort_keys=True,
+        )
+    )
     return 0
 
 
@@ -817,6 +835,45 @@ def write_contract_feedback(run_dir: Path, label: str, exc: DelegateContractErro
 
 def _effort_issue(code: str, detail: str, remediation: str) -> DelegateContractError:
     return DelegateContractError([ContractIssue(code, "effort", detail, remediation)])
+
+
+def assert_codex_sandbox_usable(contract: dict[str, Any]) -> None:
+    """Fail a Codex launch early if this host cannot start Codex's OS sandbox.
+
+    Without this, every command a delegate runs fails inside the sandbox and the
+    delegate still exits cleanly with a "blocked" report. It probes from the
+    delegate's own directory and rejects only a failure that names the sandbox;
+    anything else (missing codex, a Codex whose `sandbox` subcommand differs, a
+    configuration error) fails open and the launch reports its own problem.
+    """
+    if contract["tool"] != "codex" or codex_sandbox_profile() != "mechanical":
+        return
+    try:
+        result = subprocess.run(
+            ["codex", "sandbox", "true"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=contract["repo_path"],
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    output = (result.stderr or result.stdout or "").strip()
+    if result.returncode == 0 or not re.search(r"bwrap|landlock|seatbelt|namespace failed", output, re.IGNORECASE):
+        return
+    raise DelegateContractError(
+        [
+            ContractIssue(
+                "codex-sandbox-unavailable",
+                "tool",
+                f"Codex cannot start its OS sandbox on this host: {output or f'exit {result.returncode}'}",
+                "Ask the host's administrator to enable the sandbox's namespaces, or set "
+                "ORCHESTRATOR_CODEX_SANDBOX=sandbox-network in this host's shell profile (see "
+                "references/codex.md for what that changes), or choose another tool.",
+            )
+        ]
+    )
 
 
 def assert_opencode_variant_supported(contract: dict[str, Any]) -> None:
@@ -1009,6 +1066,7 @@ def command_launch(args: argparse.Namespace) -> int:
         contract = validate_contract(policy, request, run_dir)
         label = contract["label"]
         assert_opencode_variant_supported(contract)
+        assert_codex_sandbox_usable(contract)
         continuation = resolve_continuation_parent(run_dir, contract)
         # A resumed session already holds the parent's skill bundle; re-embed only when the skills differ.
         embed_skills = continuation is None or continuation["parent_required_skills"] != contract["required_skills"]
@@ -1048,6 +1106,9 @@ def command_launch(args: argparse.Namespace) -> int:
         "non_goals": list(contract["non_goals"]),
         "repo_path": contract["repo_path"],
         "cwd": contract["repo_path"],
+        # The sandbox profile this Codex delegate actually ran under, so its
+        # access boundary is evidence rather than an assumption.
+        **({"codex_sandbox": codex_sandbox_profile()} if contract["tool"] == "codex" else {}),
     }
     if continuation is not None:
         contract_artifact.update(

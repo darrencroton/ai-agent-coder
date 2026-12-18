@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import uuid
 from dataclasses import dataclass
@@ -789,6 +790,35 @@ RETURN:
     return prompt
 
 
+CODEX_SANDBOX_ENV = "ORCHESTRATOR_CODEX_SANDBOX"
+CODEX_SANDBOX_PROFILES = ("mechanical", "sandbox-network")
+
+
+def codex_sandbox_profile() -> str:
+    """The Codex enforcement profile for this host, from the environment.
+
+    `mechanical` (the default) uses Codex's OS sandbox as pinned per access mode.
+    `sandbox-network` is for a host that cannot create the network namespace the
+    default sandbox needs: both access modes run in the `workspace-write` sandbox
+    with network access allowed, so writes stay confined mechanically but a
+    read-only delegate's no-edit rule is prompt-enforced. It is opt-in per host
+    and never chosen automatically; see references/codex.md.
+    """
+    value = os.environ.get(CODEX_SANDBOX_ENV, "").strip() or "mechanical"
+    if value not in CODEX_SANDBOX_PROFILES:
+        raise DelegateContractError(
+            [
+                ContractIssue(
+                    "invalid-codex-sandbox",
+                    CODEX_SANDBOX_ENV,
+                    f"{CODEX_SANDBOX_ENV}={value!r} is not a known Codex sandbox profile",
+                    f"Unset it, or use one of: {', '.join(CODEX_SANDBOX_PROFILES)}.",
+                )
+            ]
+        )
+    return value
+
+
 def compose_delegate_command(
     contract: dict[str, Any], prompt: str, *, resume_session_id: str | None = None
 ) -> list[str]:
@@ -880,7 +910,21 @@ def compose_delegate_command(
         # approvals cannot escalate out of it, so the policy is pinned rather than
         # inherited from the caller. Full rationale and the verifying evidence:
         # references/codex.md.
-        command.extend(["-c", f'sandbox_mode="{sandbox}"', "-c", 'approval_policy="never"', "--skip-git-repo-check"])
+        if codex_sandbox_profile() == "sandbox-network":
+            # Opt-in per host (ORCHESTRATOR_CODEX_SANDBOX), for hosts that cannot
+            # create the network namespace the default sandbox needs: the same
+            # sandbox minus network isolation, still pinned against escalation.
+            command.extend(
+                [
+                    "-c", 'sandbox_mode="workspace-write"',
+                    "-c", "sandbox_workspace_write.network_access=true",
+                    "-c", "sandbox_workspace_write.writable_roots=[]",
+                    "-c", 'approval_policy="never"',
+                    "--skip-git-repo-check",
+                ]
+            )
+        else:
+            command.extend(["-c", f'sandbox_mode="{sandbox}"', "-c", 'approval_policy="never"', "--skip-git-repo-check"])
         if resume_session_id is None:
             command.extend(["-C", repo])
         return command

@@ -21,9 +21,20 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import delegate_contract
 import delegate_jobs
 
+# Captured before setUp stubs it, for the tests that exercise the real preflight.
+REAL_CODEX_PREFLIGHT = delegate_jobs.assert_codex_sandbox_usable
+
 
 class DelegateContractTests(unittest.TestCase):
     def setUp(self):
+        # Neither the host's Codex profile nor its real sandbox may leak into a test.
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(delegate_contract.CODEX_SANDBOX_ENV, None)
+        preflight = mock.patch.object(delegate_jobs, "assert_codex_sandbox_usable")
+        preflight.start()
+        self.addCleanup(preflight.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.repo = self.root / "repo"
@@ -469,6 +480,62 @@ class DelegateContractTests(unittest.TestCase):
                     )
                     self.assertIn(f'sandbox_mode="{expected_sandbox}"', command)
                     self.assertIn('approval_policy="never"', command)
+
+    def test_codex_sandbox_network_profile_keeps_the_sandbox_and_the_escalation_pin_on_both_paths(self):
+        os.environ[delegate_contract.CODEX_SANDBOX_ENV] = "sandbox-network"
+        for contract in (self.validate(tool="codex"), self.validate_write(tool="codex")):
+            for resume_session_id in (None, "12345678-1234-1234-1234-123456789abc"):
+                with self.subTest(access=contract["access"], resumed=resume_session_id is not None):
+                    command = delegate_contract.compose_delegate_command(
+                        contract, "prompt", resume_session_id=resume_session_id
+                    )
+                    self.assertIn('sandbox_mode="workspace-write"', command)
+                    self.assertIn("sandbox_workspace_write.network_access=true", command)
+                    self.assertIn("sandbox_workspace_write.writable_roots=[]", command)
+                    self.assertIn('approval_policy="never"', command)
+                    self.assertNotIn("danger-full-access", " ".join(command))
+
+    def test_unknown_codex_sandbox_profile_is_rejected(self):
+        os.environ[delegate_contract.CODEX_SANDBOX_ENV] = "yolo"
+        with self.assertRaises(delegate_contract.DelegateContractError) as raised:
+            delegate_contract.compose_delegate_command(self.validate(tool="codex"), "prompt")
+        self.assertEqual(raised.exception.issues[0].code, "invalid-codex-sandbox")
+
+    def test_codex_preflight_rejects_a_host_whose_sandbox_cannot_start(self):
+        failed = subprocess.CompletedProcess([], 1, stdout="", stderr="bwrap: Creating new namespace failed")
+        with mock.patch.object(delegate_jobs.subprocess, "run", return_value=failed):
+            with self.assertRaises(delegate_contract.DelegateContractError) as raised:
+                REAL_CODEX_PREFLIGHT(self.validate(tool="codex"))
+        issue = raised.exception.issues[0]
+        self.assertEqual(issue.code, "codex-sandbox-unavailable")
+        self.assertIn(delegate_contract.CODEX_SANDBOX_ENV, issue.correction)
+
+    def test_codex_preflight_passes_or_skips_when_there_is_nothing_to_reject(self):
+        ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        namespace_path = subprocess.CompletedProcess([], 1, stdout="", stderr="cannot read /srv/namespace/config.toml")
+        unrelated = subprocess.CompletedProcess([], 2, stdout="", stderr="error: invalid value in config.toml")
+        codex = self.validate(tool="codex")
+        for label, result in (("sandbox works", ok), ("failure that does not name the sandbox", unrelated), ("path that merely says namespace", namespace_path)):
+            with self.subTest(label), mock.patch.object(delegate_jobs.subprocess, "run", return_value=result):
+                REAL_CODEX_PREFLIGHT(codex)
+        with mock.patch.object(delegate_jobs.subprocess, "run", side_effect=OSError("no codex")):
+            REAL_CODEX_PREFLIGHT(codex)
+        # No probe for another tool, or when the host has opted out of the sandbox.
+        with mock.patch.object(delegate_jobs.subprocess, "run") as run:
+            REAL_CODEX_PREFLIGHT(self.validate(tool="opencode"))
+            os.environ[delegate_contract.CODEX_SANDBOX_ENV] = "sandbox-network"
+            REAL_CODEX_PREFLIGHT(codex)
+        run.assert_not_called()
+
+    def test_profiles_command_reports_the_hosts_codex_boundary(self):
+        os.environ[delegate_contract.CODEX_SANDBOX_ENV] = "sandbox-network"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(delegate_jobs.command_profiles(mock.Mock()), 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["codex_sandbox"], "sandbox-network")
+        self.assertEqual(payload["profiles"]["codex"]["read_only_enforcement"], "prompt-enforced-workspace-confined")
+        self.assertEqual(delegate_contract.DELEGATE_PROFILES["codex"]["read_only_enforcement"], "mechanical-sandbox")
 
     def test_harness_commands_select_write_enabled_modes(self):
         cases = {
