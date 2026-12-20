@@ -2462,6 +2462,8 @@ class SandboxedReviewTestCase(ReviewCommandTestCase):
         )
 
 
+# A fake `srt` stands in for the wrap here, so these run as the macOS backend on any host.
+@mock.patch.object(sandbox_mod.platform, "system", new=lambda: "Darwin")
 class TestReviewInsideSandbox(SandboxedReviewTestCase):
     def test_recorded_sandbox_with_the_wrong_socket_refuses_and_launches_nothing(self) -> None:
         token, run_dir = self._ready_run()
@@ -2616,7 +2618,7 @@ class TestReviewInsideSandbox(SandboxedReviewTestCase):
         def which(name, *args, **kwargs):
             return None if name == "srt" else real_which(name, *args, **kwargs)
 
-        with mock.patch.object(review_mod.shutil, "which", side_effect=which):
+        with mock.patch.object(sandbox_mod.shutil, "which", side_effect=which):
             code, _out, err, launched = self._review(token, sandbox_runtime=False)
         self.assertEqual(code, 2, err)
         self.assertIn(sandbox_mod.SRT_MISSING, err)
@@ -2642,8 +2644,10 @@ class TestReviewWrappedInRealSrt(SandboxedReviewTestCase):
     def _sandboxed_run(self) -> tuple[str, Path]:
         token, run_dir = self._ready_run()
         common = self.repo / ".git"
+        base = minimal_base_policy()
+        base["filesystem"]["allowRead"] = [str(self.repo.parent)]  # the fake reviewer, past a private /tmp
         policy = sandbox_mod.derive_reviewer_policy(
-            minimal_base_policy(),
+            base,
             worktree=self.repo,
             tmpdir=self.tmpdir,
             control_root=sandbox_mod.control_root(common),
@@ -2670,7 +2674,7 @@ class TestReviewWrappedInRealSrt(SandboxedReviewTestCase):
             token, sandbox_runtime=False, extra=["--tool", "faketool", "--reviewer-command", str(fake)]
         )
         self.assertEqual(code, 0, err)
-        self.assertEqual(launched[0], "srt")
+        self.assertEqual(launched[0], sandbox_mod.launcher_argv("policy")[0])
         review, report, _prompt = self._only_review(token, run_dir)
         self.assertIn("READ_REPO=ok", report)
         self.assertIn("READ_DIFF=ok", report)
@@ -2706,7 +2710,7 @@ class TestReviewWrappedInRealSrt(SandboxedReviewTestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("timed out", err.lower())
-        self.assertEqual(launched[0], "srt")
+        self.assertEqual(launched[0], sandbox_mod.launcher_argv("policy")[0])
         match = _LAUNCH_RE.search(out)
         self.assertIsNotNone(match, out)
         pgid = int(match.group(1))

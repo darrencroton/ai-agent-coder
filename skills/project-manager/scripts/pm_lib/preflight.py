@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import platform
 import re
 import shutil
 import tempfile
@@ -660,18 +659,20 @@ def campaign_preflight(
                     for warning in warnings:
                         note(warning)
                     # The rest of what launch-child refuses before creating
-                    # anything; an absent srt is the `srt on PATH` check's.
-                    if shutil.which("srt") is not None:
+                    # anything; an absent runtime is the `sandbox runtime` check's.
+                    if sandbox.runtime_missing() is None:
                         try:
                             sandbox.check_binaries(policy)
                         except PmError as exc:
                             fail("sandbox.json passes launch-child's srt checks", f"{exc}; launch-child refuses it")
                         else:
                             ok("sandbox.json passes launch-child's srt checks")
-                    if platform.system() != "Darwin":
+                    try:
+                        sandbox.require_platform()
+                    except PmError as exc:
                         fail(
                             "sandboxing is supported on this host",
-                            "sandboxing is implemented for macOS only; launch-child refuses a sandboxed launch here",
+                            f"{exc}; launch-child refuses a sandboxed launch here",
                         )
 
     # The product paths launch-child removes from every node worktree. One
@@ -821,9 +822,11 @@ def campaign_preflight(
     ok("tmux on PATH") if shutil.which("tmux") else fail("tmux on PATH", "install tmux")
     if sandbox_pinned:
         try:
-            ok(f"srt {sandbox.srt_version()} on PATH")
+            ok(f"sandbox runtime: {sandbox.srt_version()}")
         except PmError as exc:
-            fail("srt on PATH", f"{exc}; the brief pins a sandbox, and launch-child refuses it without srt")
+            fail(
+                "sandbox runtime available", f"{exc}; the brief pins a sandbox, and launch-child refuses it without one"
+            )
         # A sandboxed child in a linked worktree may write only the literal files of its own
         # branch ref. A ref pack (host-side `git gc --auto`, or the `pack-refs` task of the
         # `git maintenance run --auto` that `git pull`, `fetch` and `merge` trigger) prunes the

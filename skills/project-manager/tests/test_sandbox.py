@@ -50,6 +50,9 @@ from pm_lib import sandbox  # noqa: E402
 from pm_lib import sessions  # noqa: E402
 
 _HAS_TMUX = shutil.which("tmux") is not None
+# For the tests of the macOS backend (`srt`, its exact-file grants), wherever they run.
+_ON_MACOS = mock.patch.object(sandbox.platform, "system", new=lambda: "Darwin")
+_ON_LINUX = mock.patch.object(sandbox.platform, "system", new=lambda: "Linux")
 _SOCKET_NUMBERS = itertools.count(1)
 
 
@@ -368,6 +371,7 @@ class DerivationTestCase(PmTestCase):
         ]
 
 
+@_ON_MACOS
 class TestDerivePolicy(DerivationTestCase):
     def test_a_linked_worktree_gets_exact_common_dir_grants_and_the_escape_denies(self) -> None:
         base = minimal_base_policy()
@@ -598,6 +602,31 @@ class TestDerivePolicy(DerivationTestCase):
                     self.assertIn(fragment, str(ctx.exception))
 
 
+@_ON_LINUX
+class TestDerivePolicyOnLinux(DerivationTestCase):
+    def test_a_plain_checkout_is_refused(self) -> None:
+        with self.assertRaises(PmError) as ctx:
+            self.derive(worktree=self.repo, branch="main")
+        self.assertIn("plain checkout", str(ctx.exception))
+
+    def test_a_linked_worktree_gets_the_directories_holding_its_ref_and_reflog(self) -> None:
+        heads = self.common / "refs" / "heads"
+        logs = self.common / "logs" / "refs" / "heads"
+        allow_write = self.derive()["filesystem"]["allowWrite"]
+        self.assertEqual(
+            allow_write[:5],
+            [
+                _literal(self.worktree),
+                _literal(self.git_dir),
+                _literal(self.common / "objects"),
+                _literal(heads / "node"),
+                _literal(logs / "node"),
+            ],
+        )
+        self.assertNotIn(_literal(heads / "node" / "x"), allow_write)
+        self.assertTrue((logs / "node").is_dir())
+
+
 class TestBriefProductExclusions(unittest.TestCase):
     """`sandbox.brief_product_exclusions`, which launch-child and preflight share."""
 
@@ -732,6 +761,7 @@ class TestDeriveReviewerAndAttachPolicies(DerivationTestCase):
 # --- check_binaries and srt_version -------------------------------------------------
 
 
+@_ON_MACOS
 class TestCheckBinaries(TempDirTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -837,6 +867,7 @@ class TestCheckBinaries(TempDirTestCase):
         )
 
 
+@_ON_MACOS
 class TestSrtVersion(TempDirTestCase):
     def test_returns_srt_versions_output(self) -> None:
         write_fake_harness(self.tmp / "srt", "echo 9.8.7")
@@ -931,6 +962,7 @@ class TestTempDir(TempDirTestCase):
 # --- wrap_command, inside_sandbox, start_server preconditions -----------------------
 
 
+@_ON_MACOS
 class TestWrapCommandAndDetection(unittest.TestCase):
     def test_wrap_command_sets_tmpdir_and_the_cert_bundle_when_present(self) -> None:
         with tempfile.NamedTemporaryFile() as certs, mock.patch.object(sandbox, "SSL_CERT_FILE", Path(certs.name)):
@@ -976,16 +1008,16 @@ class TestWrapCommandAndDetection(unittest.TestCase):
             os.environ.pop("SANDBOX_RUNTIME", None)
             self.assertFalse(sandbox.inside_sandbox())
 
-    def test_start_server_is_macos_only(self) -> None:
+    def test_start_server_is_macos_and_linux_only(self) -> None:
         with (
-            mock.patch.object(sandbox.platform, "system", return_value="Linux"),
+            mock.patch.object(sandbox.platform, "system", return_value="Windows"),
             mock.patch.object(sandbox.subprocess, "Popen") as popen,
         ):
             with self.assertRaises(PmError) as ctx:
                 sandbox.start_server(
                     socket="s", policy_path=Path("/p"), worktree=Path("/w"), tmpdir=Path("/t"), log_path=Path("/l")
                 )
-        self.assertEqual(str(ctx.exception), "sandboxing is implemented for macOS only")
+        self.assertEqual(str(ctx.exception), "sandboxing is implemented for macOS and Linux only")
         popen.assert_not_called()
 
     def test_start_server_refuses_a_socket_a_server_already_answers_on(self) -> None:
@@ -1635,8 +1667,12 @@ class SandboxServerTestCase(PmTestCase):
         (sessions.socket_path(self.socket).parent / f"{self.socket}.probe").unlink(missing_ok=True)
 
     def write_policy(self, base: dict | None = None) -> Path:
+        base = copy.deepcopy(minimal_base_policy() if base is None else base)
+        # The panes run fixture scripts from beside the repository, which a
+        # Linux sandbox's private /tmp hides unless the policy re-allows it.
+        base["filesystem"].setdefault("allowRead", []).append(str(self.repo.parent))
         policy = sandbox.derive_policy(
-            minimal_base_policy() if base is None else base,
+            base,
             worktree=self.worktree,
             branch=self.branch,
             socket=self.socket,
@@ -1806,6 +1842,7 @@ class TestSandboxedServer(SandboxServerTestCase):
         self.assertFalse(hook.exists())
         self.assertEqual(pointer.read_bytes(), pointer_before)
 
+    @unittest.skipIf(sys.platform == "linux", "Linux refuses a plain checkout (TestDerivePolicyOnLinux)")
     def test_the_config_deny_holds_in_a_plain_checkout_whose_git_dir_is_granted(self) -> None:
         # Here the whole git dir is granted, and `allowGitConfig` drops srt's
         # own cwd-anchored `.git/config` deny, so only the toolkit's deny

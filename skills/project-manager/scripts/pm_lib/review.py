@@ -23,7 +23,6 @@ from __future__ import annotations
 import os
 import re
 import shlex
-import shutil
 import signal
 import subprocess
 import time
@@ -1092,8 +1091,9 @@ def run_review(
                 f"this run records a sandbox, but {' and '.join(missing)}; "
                 "refusing to run the reviewer outside the sandbox"
             )
-        if shutil.which("srt") is None:
-            raise PmError(sandbox.SRT_MISSING)
+        missing = sandbox.runtime_missing()
+        if missing:
+            raise PmError(missing)
         reviewer_wrap = (policy_path, tmpdir)
 
     run_id = state["run_id"]

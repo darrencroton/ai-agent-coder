@@ -132,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument(
         "--sandbox",
         metavar="FILE",
-        help="an srt base policy (macOS): the run's Developers run on a private tmux server under srt, on "
+        help="an srt base policy (macOS: srt; Linux: scripts/linux_sandbox.py): the run's Developers run on a private tmux server inside it, on "
         "socket pm-run-<run id>, and its reviewers under srt too; export PM_TMUX_SOCKET as init prints it",
     )
 
@@ -338,8 +338,8 @@ def build_parser() -> argparse.ArgumentParser:
     launch_child.add_argument(
         "--sandbox",
         metavar="FILE",
-        help="an srt base policy: run the child's tmux server, and everything it starts, inside an srt sandbox "
-        "(macOS); required, and matched by SHA-256, when the launcher's dossier brief pins one in ## Sandbox",
+        help="an srt base policy: run the child's tmux server, and everything it starts, inside a sandbox "
+        "(macOS: srt; Linux: scripts/linux_sandbox.py); required, and matched by SHA-256, when the launcher's dossier brief pins one in ## Sandbox",
     )
 
     wait_child = subparsers.add_parser(

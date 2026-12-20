@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import re
 import secrets
 import shlex
@@ -409,7 +408,7 @@ def launch_child(
     # makes the client run (`detach-client -E`) can write nothing.
     watch = f"tmux -L {shlex.quote(launch.socket)} attach -t {shlex.quote(launch.session)}"
     if launch.control_dir is not None:
-        watch = f"srt -s {shlex.quote(str(launch.control_dir / _ATTACH_POLICY_FILE))} {watch}"
+        watch = f"{shlex.join(sandbox_mod.launcher_argv(launch.control_dir / _ATTACH_POLICY_FILE))} {watch}"
     return LaunchChildOutcome(
         git_dir=git_ops.worktree_git_dir(launch.worktree),
         node_dir=launch.node_dir,
@@ -556,8 +555,7 @@ def _check_launch_preconditions(
         # `check_binaries` refuses first when srt is absent.
         sandbox_mod.check_binaries(base_policy)
         srt_version = sandbox_mod.srt_version()
-        if platform.system() != "Darwin":
-            raise PmError("sandboxing is implemented for macOS only")
+        sandbox_mod.require_platform()
         # An empty server passes the session check above, but srt cannot
         # start a sandboxed one beside it.
         if sessions.server_running(socket, timeout=sandbox_mod.START_DEADLINE_SECONDS):

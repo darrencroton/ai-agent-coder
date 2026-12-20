@@ -67,7 +67,15 @@ under `/private/tmp` would match nothing and the server could not create it.
 Session creation and every other tmux call stay in `sessions`; the one tmux
 contact here is the server itself (run under `srt`) and the
 `display-message` that reads its pid. Nothing in this module scrubs or records
-the inherited environment beyond removing `sessions.SEAT_ENV_DROPPED`. macOS only.
+the inherited environment beyond removing `sessions.SEAT_ENV_DROPPED`.
+
+On macOS the wrapper is `srt`. On Linux it is the toolkit's own launcher,
+`scripts/linux_sandbox.py` (bubblewrap, Landlock and seccomp, with the same
+egress proxy model), which reads the same policy file: `launcher_argv` is the
+one place that chooses. Two derivations differ on Linux, because Landlock
+grants by directory and a mount can only deny a path that exists: a plain
+checkout is refused (`derive_policy`), and a linked worktree's branch ref is
+granted as the directory that holds it rather than as its literal files.
 """
 
 from __future__ import annotations
@@ -82,6 +90,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -97,6 +106,9 @@ from . import sessions
 from . import state as state_mod
 
 SRT_MISSING = "srt is required for a sandboxed run; install @anthropic-ai/sandbox-runtime"
+# The Linux counterpart of `srt` (see the module docstring).
+LINUX_LAUNCHER = Path(__file__).resolve().parents[1] / "linux_sandbox.py"
+_LINUX_CHECK: list[str] = []  # the launcher's `check` line, once it has passed
 SSL_CERT_FILE = Path("/etc/ssl/cert.pem")
 CONTROL_ROOT_NAME = "pm-sandbox"
 RECORD_NAME = "record.json"
@@ -625,17 +637,33 @@ def derive_policy(
 
     PmError when a base write grant reaches into the repository (see
     `_refuse_repository_grants`).
+
+    On Linux (see the module docstring) a plain checkout is refused, and a
+    linked worktree's ref grants are the directories holding the branch's
+    ref and reflog (created when absent), so a branch sharing that directory
+    (a sibling node's `campaign/<id>/<other>`) is writable too.
     """
     worktree = _real(worktree)
     git_dir, common = _git_dirs(worktree)
     _refuse_repository_grants(base, worktree, common)
+    if _linux() and git_dir == common:
+        raise PmError(
+            f"{worktree} is a plain checkout: on Linux a sandboxed run needs a linked worktree (git worktree add),"
+            " because a pane could create .git/commondir or .git/gitdir, which no mount can deny before they exist,"
+            " and redirect the host's next git command"
+        )
     socket_grant = _socket_grant(socket)
 
     policy = _with_lists(base)
     filesystem = policy["filesystem"]
     allow_write = filesystem["allowWrite"]
     allow_write += [_literal(worktree), _literal(git_dir)]
-    if git_dir != common:
+    if git_dir != common and _linux():
+        ref_dirs = [(common / "refs" / "heads" / branch).parent, (common / "logs" / "refs" / "heads" / branch).parent]
+        for ref_dir in ref_dirs:
+            ref_dir.mkdir(parents=True, exist_ok=True)
+        allow_write += [_literal(common / "objects"), *(_literal(ref_dir) for ref_dir in ref_dirs)]
+    elif git_dir != common:
         allow_write += [
             _literal(common / "objects"),
             _literal(common / "refs" / "heads" / branch),
@@ -732,7 +760,24 @@ def srt_package_root() -> Path:
 
 
 def srt_version() -> str:
-    """`srt --version`'s output, stripped."""
+    """`srt --version`'s output, stripped; on Linux the launcher's `check`
+    line, which names bubblewrap, the Landlock ABI and whether network
+    namespaces are available (PmError with its reason when the host cannot
+    sandbox). The Linux answer is kept for the life of this process."""
+    if _linux():
+        if _LINUX_CHECK:
+            return _LINUX_CHECK[0]
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", str(LINUX_LAUNCHER), "check"], check=False, text=True, capture_output=True
+            )
+        except OSError as exc:
+            raise PmError(f"could not run the Linux sandbox launcher: {exc}") from exc
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip().removeprefix("linux-sandbox: ")
+            raise PmError(f"this host cannot run a sandbox: {detail or f'exit {result.returncode}'}")
+        _LINUX_CHECK.append(result.stdout.strip())
+        return _LINUX_CHECK[0]
     if shutil.which("srt") is None:
         raise PmError(SRT_MISSING)
     try:
@@ -752,7 +797,14 @@ def check_binaries(policy: dict[str, Any]) -> None:
     them (a launcher symlink: a grant on its directory, such as
     `/opt/homebrew/bin`, would let a sandbox replace the `srt` the host runs
     next): `srt` documents a writable installation as a way to run code on
-    the host. Judged by identity (see `_relation`)."""
+    the host. Judged by identity (see `_relation`).
+
+    On Linux the same refusal covers what the host runs the launcher with:
+    the Python installation (`sys.base_prefix`), its executable as spelled
+    and resolved, and `bwrap`; PmError first when the host cannot sandbox."""
+    if _linux():
+        _check_linux_binaries(policy)
+        return
     package = srt_package_root()
     node = shutil.which("node")
     if node is None:
@@ -788,6 +840,67 @@ def check_binaries(policy: dict[str, Any]) -> None:
                 )
 
 
+def _check_linux_binaries(policy: dict[str, Any]) -> None:
+    """`check_binaries` on Linux (see its docstring)."""
+    srt_version()
+    bwrap = shutil.which("bwrap") or "bwrap"
+    installation = _real(sys.base_prefix)
+    executables = (
+        (_real(sys.executable), "the Python that runs the sandbox launcher"),
+        (Path(os.path.abspath(sys.executable)), "the Python launcher"),
+        (_real(bwrap), "bwrap"),
+        (Path(os.path.abspath(bwrap)), "the bwrap launcher"),
+    )
+    for entry in _write_entries(policy):
+        try:
+            text, resolved = _write_grant(entry)
+        except ValueError as exc:
+            raise PmError(f"sandbox policy: allowWrite entry {entry!r} {exc}") from None
+        relation = _relation(resolved, installation)
+        if relation:
+            raise PmError(
+                f"sandbox write grant {text!r} {relation} the Python installation that runs the sandbox launcher"
+                f" ({installation}): a sandbox that can write it can run code on the host"
+            )
+        for target, name in executables:
+            relation = _relation(resolved, target)
+            if relation in ("is", "is an ancestor of"):
+                raise PmError(
+                    f"sandbox write grant {text!r} {relation} {name} ({target}): a sandbox that can replace it"
+                    " can run code on the host"
+                )
+
+
+def _linux() -> bool:
+    return platform.system() == "Linux"
+
+
+def require_platform() -> None:
+    """PmError unless this host has a sandbox backend: macOS (`srt`) or Linux."""
+    if platform.system() not in ("Darwin", "Linux"):
+        raise PmError("sandboxing is implemented for macOS and Linux only")
+
+
+def launcher_argv(policy_path: Path | str) -> list[str]:
+    """The command prefix that runs a command under `policy_path`: `srt -s
+    <policy>` on macOS, the Linux launcher's `run -s <policy>` on Linux. The
+    caller appends `--` and the command."""
+    if _linux():
+        return [sys.executable, "-I", str(LINUX_LAUNCHER), "run", "-s", str(policy_path)]
+    return ["srt", "-s", str(policy_path)]
+
+
+def runtime_missing() -> str | None:
+    """Why this host cannot start a sandbox, or None when it can."""
+    if _linux():
+        try:
+            srt_version()
+        except PmError as exc:
+            return str(exc)
+        return None
+    return None if shutil.which("srt") is not None else SRT_MISSING
+
+
 def inside_sandbox() -> bool:
     """Whether this process runs inside an `srt` sandbox."""
     return os.environ.get("SANDBOX_RUNTIME") == "1"
@@ -810,9 +923,7 @@ def wrap_command(policy_path: Path | str, argv: list[str], *, tmpdir: Path | str
     there and lets a base policy deny the shared directory."""
     certs = [f"SSL_CERT_FILE={SSL_CERT_FILE}"] if SSL_CERT_FILE.exists() else []
     return [
-        "srt",
-        "-s",
-        str(policy_path),
+        *launcher_argv(policy_path),
         "--",
         "env",
         f"TMPDIR={tmpdir}",
@@ -995,15 +1106,15 @@ def start_server(*, socket: str, policy_path: Path, worktree: Path, tmpdir: Path
     propagates. No retry and no fallback to an unsandboxed server.
     """
     _check_socket_name(socket)
-    if platform.system() != "Darwin":
-        raise PmError("sandboxing is implemented for macOS only")
+    require_platform()
     # This host-side probe is also what creates the tmux socket directory
     # (mode 0700) when it is absent; the sandboxed server cannot create it,
     # so the probe must run before srt starts.
     if sessions.server_running(socket, timeout=START_DEADLINE_SECONDS):
         raise PmError(f"a tmux server already answers on socket {socket!r}; refusing to start a sandboxed one")
-    if shutil.which("srt") is None:
-        raise PmError(SRT_MISSING)
+    missing = runtime_missing()
+    if missing:
+        raise PmError(missing)
     argv = wrap_command(policy_path, ["tmux", "-L", socket, "-D"], tmpdir=tmpdir)
     env = sessions.seat_environ()
     log_path = Path(log_path)

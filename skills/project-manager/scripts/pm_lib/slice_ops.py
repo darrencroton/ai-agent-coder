@@ -22,7 +22,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import platform
 import re
 import shlex
 import shutil
@@ -380,8 +379,7 @@ def init_run(
         # `check_binaries` refuses first when srt is absent.
         sandbox.check_binaries(sandbox_base)
         srt_version = sandbox.srt_version()
-        if platform.system() != "Darwin":
-            raise PmError("sandboxing is implemented for macOS only")
+        sandbox.require_platform()
 
     if harness_command is None and harness not in profiles.SUPPORTED_HARNESSES:
         supported = ", ".join(profiles.SUPPORTED_HARNESSES)

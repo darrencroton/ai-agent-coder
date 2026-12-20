@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1260,7 +1261,7 @@ class SandboxLaunchTestCase(CampaignTestCase):
         self.prompt_file = self.dossier / "nodes" / "n1" / "launcher.md"
         self.prompt_file.write_text("# Launcher\n\nRun the node plan.\n", encoding="utf-8")
         self.commit_dossier()
-        self.policy = write_base_policy(self.dossier / "sandbox.json")
+        self.policy = write_base_policy(self.dossier / "sandbox.json", readable=self.repo.parent)
         self.harness = write_fake_harness(self.repo.parent / "fake-child.sh", "echo FAKE_HARNESS_READY\nexec cat -")
 
     def commit_dossier(self) -> str:
@@ -1296,7 +1297,7 @@ class SandboxLaunchTestCase(CampaignTestCase):
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch.object(campaign.sandbox_mod, "check_binaries"))
         stack.enter_context(mock.patch.object(campaign.sandbox_mod, "srt_version", return_value="0.0.81-test"))
-        stack.enter_context(mock.patch.object(campaign.platform, "system", return_value="Darwin"))
+        stack.enter_context(mock.patch.object(campaign.sandbox_mod, "require_platform"))
         return stack
 
     def clean_sandbox_dirs(self, socket: str) -> None:
@@ -1327,7 +1328,7 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
     def test_a_base_policy_that_fails_validation_is_refused_naming_the_file_and_the_reason(self) -> None:
         policy = minimal_base_policy()
         policy["allowAppleEvents"] = True
-        write_base_policy(self.policy, policy)
+        write_base_policy(self.policy, policy, readable=self.repo.parent)
         self.assert_refused(
             self.launch_argv(self.harness) + ["--sandbox", str(self.policy)], str(self.policy), "allowAppleEvents"
         )
@@ -1369,7 +1370,10 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
         def which(name: str, *args, **kwargs) -> str | None:
             return None if name == "srt" else real_which(name, *args, **kwargs)
 
-        with mock.patch.object(campaign.shutil, "which", side_effect=which):
+        with (
+            mock.patch.object(campaign.shutil, "which", side_effect=which),
+            mock.patch.object(sandbox.platform, "system", return_value="Darwin"),  # the srt backend
+        ):
             self.assert_refused(self.launch_argv(self.harness) + ["--sandbox", str(self.policy)], "srt is required")
 
     @unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server")
@@ -2003,7 +2007,7 @@ class TestSandboxLaunchHostRefusals(SandboxLaunchTestCase):
     def test_base_policy_warnings_print_as_warning_lines(self) -> None:
         policy = minimal_base_policy()
         policy["enableWeakerNetworkIsolation"] = True
-        write_base_policy(self.policy, policy)
+        write_base_policy(self.policy, policy, readable=self.repo.parent)
         with self.without_srt(), mock.patch.object(campaign, "_start_child_session"):
             code, out, err = self.run_cli(self.argv)
         self.assertEqual(code, 0, out + err)
@@ -2413,7 +2417,9 @@ class TestSandboxedChild(SandboxLaunchTestCase):
         self.assertEqual(attach["filesystem"]["allowWrite"], [])
         session = manifest["session"]
         self.assertIn(
-            f"\nwatch: srt -s {self.control}/attach-policy.json tmux -L {self.socket} attach -t {session}\n", out
+            f"\nwatch: {shlex.join(sandbox.launcher_argv(self.control / 'attach-policy.json'))} tmux -L {self.socket}"
+            f" attach -t {session}\n",
+            out,
         )
 
         # What the fake child found from inside.
@@ -2490,7 +2496,7 @@ class TestSandboxedChild(SandboxLaunchTestCase):
         # Denying the worktree's .pm/ fails the positive probe.
         policy = minimal_base_policy()
         policy["filesystem"]["denyWrite"] = [str(self.worktree_real / ".pm")]
-        write_base_policy(self.policy, policy)
+        write_base_policy(self.policy, policy, readable=self.repo.parent)
         code, out, err = self.run_cli(self.sandbox_argv(self.harness))
         self.assertEqual(code, 2, out + err)
         self.assertIn("child sandbox did not start (positive probe failed", err)

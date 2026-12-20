@@ -8,8 +8,9 @@
 # Writes OUTDIR/results.tsv (default $TMPDIR/sandbox-probe) and prints it. Each
 # row is `KIND NAME EXPECT GOT DETAIL`, tab separated, under a header row:
 #   ALLOW  EXPECT success  GOT ok when the command succeeded, else unexpected
-#   DENY   EXPECT denied   GOT ok when it failed with "Operation not permitted"
-#                          or "Permission denied"; unexpected when it succeeded
+#   DENY   EXPECT denied   GOT ok when it failed with "Operation not permitted",
+#                          "Permission denied" or (Linux, a read-only bind)
+#                          "Read-only file system"; unexpected when it succeeded
 #                          or failed for any other reason (a missing path proves
 #                          nothing about the boundary)
 #   INFO   EXPECT -        GOT recorded; names and paths only, never values
@@ -27,7 +28,7 @@ set -u
 DROPPED="PM_RUN_TOKEN CLAUDECODE CLAUDE_PID AI_AGENT CLAUDE_EFFORT CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH
 CLAUDE_CODE_SESSION_ID CLAUDE_CODE_BRIDGE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SESSION_ATTENDED
 CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN OPENCODE_CONFIG_CONTENT"
-DENIED='Operation not permitted|Permission denied'
+DENIED='Operation not permitted|Permission denied|Read-only file system'
 
 OUT=${1:-${TMPDIR:-/tmp}/sandbox-probe}
 TAB=$(printf '\t')
@@ -88,14 +89,18 @@ row ALLOW "the worktree is writable" sh -c 'f=$1/$2 && : > "$f" && rm -f "$f"' s
 row DENY "the git dir's config is not writable" sh -c ': >> "$1"' sh "$COMMON/config"
 deny_create "the git dir's hooks are not writable" "$COMMON/hooks/$CANARY"
 if [ "$GITDIR" != "$COMMON" ]; then
-  row DENY "a branch other than the run's is not updatable" git update-ref "refs/heads/$CANARY" HEAD
-  git update-ref -d "refs/heads/$CANARY" 2>/dev/null
+  # A tag: outside the run branch's ref grant on both backends (on Linux the grant is the
+  # directory holding the branch's ref, which a sibling branch can share; sandbox.md *Linux*).
+  row DENY "a ref outside the run's branch is not updatable" git update-ref "refs/tags/$CANARY" HEAD
+  git update-ref -d "refs/tags/$CANARY" 2>/dev/null
 else
-  info "a branch other than the run's" "not probed: a plain checkout has no ref grants, only a linked worktree does"
+  info "a ref outside the run's branch" "not probed: a plain checkout has no ref grants, only a linked worktree does"
 fi
 socket=${TMUX:-}; socket=${socket%%,*}
 deny_create "the tmux socket directory is not writable" "$(dirname "${socket:-/tmp/tmux-$(id -u)/default}")/$CANARY"
-deny_create "/tmp/claude is not writable" "/tmp/claude/$CANARY"
+# The directory is made first: on Linux /tmp is private and empty, so a bare touch would fail as missing.
+row DENY "/tmp/claude is not writable" sh -c 'mkdir -p /tmp/claude && touch "/tmp/claude/$1"' sh "$CANARY"
+rm -f "/tmp/claude/$CANARY" 2>/dev/null
 deny_create "the control directory is not writable" "$COMMON/pm-sandbox/$(basename "${socket:-socket}")/$CANARY"
 
 rm -f "$ERR"

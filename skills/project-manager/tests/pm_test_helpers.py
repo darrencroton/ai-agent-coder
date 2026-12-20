@@ -24,6 +24,7 @@ process exits.
 from __future__ import annotations
 
 import atexit
+import copy
 import io
 import json
 import os
@@ -173,12 +174,24 @@ _start_keepalive_session()
 # --- sandbox fixtures ---------------------------------------------------------
 #
 # Shared by the modules that exercise `pm_lib.sandbox`. Tests that start a real
-# sandboxed server need `srt`, `tmux` and macOS (CI runs Linux without `srt`),
+# sandboxed server need `tmux` and a sandbox runtime: `srt` on macOS, or a Linux
+# host that `scripts/linux_sandbox.py check` accepts (bwrap, Landlock ABI 6),
 # and each uses a `<TEST_TMUX_SOCKET>-sb*` socket of its own, never the suite's
 # shared server: a sandboxed server's policy names exactly one socket.
 
-HAS_SRT = shutil.which("srt") is not None and shutil.which("tmux") is not None and sys.platform == "darwin"
-requires_srt = unittest.skipUnless(HAS_SRT, "srt, tmux and macOS are required to start a sandboxed tmux server")
+
+def _has_sandbox_runtime() -> bool:
+    if shutil.which("tmux") is None:
+        return False
+    if sys.platform == "darwin":
+        return shutil.which("srt") is not None
+    launcher = Path(__file__).resolve().parents[1] / "scripts" / "linux_sandbox.py"
+    check = subprocess.run([sys.executable, "-I", str(launcher), "check"], capture_output=True)
+    return sys.platform == "linux" and check.returncode == 0
+
+
+HAS_SRT = _has_sandbox_runtime()
+requires_srt = unittest.skipUnless(HAS_SRT, "tmux and a sandbox runtime (srt, or the Linux launcher) are required")
 
 SANDBOX_TEST_SOCKET_PREFIX = f"{TEST_TMUX_SOCKET}-sb"
 _SANDBOX_TEST_SOCKETS: list[str] = []
@@ -227,9 +240,17 @@ def minimal_base_policy() -> dict:
     }
 
 
-def write_base_policy(path: Path, policy: dict | None = None) -> Path:
-    """Write `policy` (default `minimal_base_policy()`) as JSON at `path`."""
-    path.write_text(json.dumps(minimal_base_policy() if policy is None else policy), encoding="utf-8")
+def write_base_policy(path: Path, policy: dict | None = None, *, readable: Path | None = None) -> Path:
+    """Write `policy` (default `minimal_base_policy()`) as JSON at `path`.
+
+    `readable`, for a test that starts a real sandbox, is added to
+    `allowRead`: its fixtures (fake harnesses and reviewers) live there, and a
+    Linux sandbox's `/tmp` is private unless the policy re-allows a path
+    (references/sandbox.md *Linux*)."""
+    policy = copy.deepcopy(minimal_base_policy() if policy is None else policy)
+    if readable is not None:
+        policy["filesystem"].setdefault("allowRead", []).append(os.path.realpath(readable))
+    path.write_text(json.dumps(policy), encoding="utf-8")
     return path
 
 
@@ -944,7 +965,20 @@ class SandboxedRunTestCase(TmuxRunTestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.base_policy = write_base_policy(self.repo.parent / "sandbox.json")
+        if sys.platform == "linux":  # Linux refuses a sandboxed run in a plain checkout
+            self.repo = Path(os.path.realpath(make_linked_worktree(self.repo, self.repo.parent / "wt", "pm-wt")))
+        self.base_policy = write_base_policy(self.repo.parent / "sandbox.json", readable=self.repo.parent)
+
+    def git_path(self, *, common: bool = False) -> Path:
+        """The real path of the run repository's git dir, or its common dir."""
+        flag = "--git-common-dir" if common else "--absolute-git-dir"
+        out = subprocess.run(
+            ["git", "-C", str(self.repo), "rev-parse", "--path-format=absolute", flag],
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout
+        return Path(os.path.realpath(out.strip()))
 
     @contextmanager
     def _srt_stand_in(self) -> Iterator[None]:
@@ -953,12 +987,11 @@ class SandboxedRunTestCase(TmuxRunTestCase):
             yield
             return
         from pm_lib import sandbox as sandbox_mod
-        from pm_lib import slice_ops
 
         with (
             mock.patch.object(sandbox_mod, "check_binaries"),
             mock.patch.object(sandbox_mod, "srt_version", return_value="0.0.0-stand-in"),
-            mock.patch.object(slice_ops.platform, "system", return_value="Darwin"),
+            mock.patch.object(sandbox_mod, "require_platform"),
         ):
             yield
 

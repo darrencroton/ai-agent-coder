@@ -182,7 +182,7 @@ class TestSandboxedAcceptCompletesTheRun(SandboxedRunTestCase):
         """The accept that completes the run leaves no server, temp dir or
         control dir."""
         token, socket, run_dir = self._ready_to_accept()
-        control = sandbox_mod.control_dir((self.repo / ".git").resolve(), socket)
+        control = sandbox_mod.control_dir(self.git_path(common=True), socket)
         tmpdir = Path(sandbox_mod.read_record(control)["tmpdir"])
         with self.on_socket(socket):
             code, out, err = self.run_cli_in_repo(["finalize", "--accept", _LONG_REASONING, "--token", token])

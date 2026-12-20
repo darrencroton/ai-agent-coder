@@ -2083,7 +2083,7 @@ class _SandboxedRun(SandboxedRunTestCase):
         plan_path = self.write_plan(self._plan_path(), slices=[{"files": ["a.py"]}])
         harness = write_fake_harness(self.repo.parent / "fake.sh", script or idle_script(sleep_seconds=30.0))
         self.run_id, self.token, self.socket, self.run_dir = self._init_sandboxed(plan_path, harness, extra=extra)
-        self.common = (self.repo / ".git").resolve()
+        self.common = self.git_path(common=True)
         self.control = sandbox_mod.control_dir(self.common, self.socket)
         self.tmpdir = Path(sandbox_mod.read_record(self.control)["tmpdir"])
 
@@ -2140,7 +2140,7 @@ class TestInitSandbox(_SandboxedRun):
 
         policy = json.loads((self.control / sandbox_mod.POLICY_NAME).read_text(encoding="utf-8"))
         self.assertIn({"path": str(self.repo.resolve()), "literal": True}, policy["filesystem"]["allowWrite"])
-        self.assertIn({"path": str(self.common / "pm"), "literal": True}, policy["filesystem"]["denyWrite"])
+        self.assertIn({"path": str(self.git_path() / "pm"), "literal": True}, policy["filesystem"]["denyWrite"])
         self.assertIn(
             {"path": str(self._plan_path().resolve().parent), "literal": True}, policy["filesystem"]["allowRead"]
         )
@@ -2172,7 +2172,7 @@ class TestInitSandbox(_SandboxedRun):
         self.assertNotIn("sandbox", state)
         self.assertNotIn("PM_TMUX_SOCKET", out)
         self.assertNotIn("sandbox", out)
-        self.assertFalse((self.repo / ".git" / sandbox_mod.CONTROL_ROOT_NAME).exists())
+        self.assertFalse((self.git_path(common=True) / sandbox_mod.CONTROL_ROOT_NAME).exists())
 
     def _init_refused(
         self, plan_path: Path, harness: Path, *, sandbox_value: str | None = None, extra: list[str] | None = None
@@ -2188,19 +2188,22 @@ class TestInitSandbox(_SandboxedRun):
             code, _out, err = self._init(plan_path, harness, extra=["--sandbox", value, *(extra or [])])
         self.assertEqual(code, 2, err)
         make_tmpdir.assert_not_called()
-        state_root = self.repo / ".git" / "pm"
+        state_root = self.git_path() / "pm"
         self.assertEqual([path for path in state_root.iterdir() if path.is_dir()] if state_root.exists() else [], [])
-        self.assertFalse((self.repo / ".git" / sandbox_mod.CONTROL_ROOT_NAME).exists())
+        self.assertFalse((self.git_path(common=True) / sandbox_mod.CONTROL_ROOT_NAME).exists())
         return err
 
     def test_init_sandbox_refuses_without_srt_creating_nothing(self) -> None:
         plan_path = self.write_plan(self._plan_path(), slices=[{"files": ["a.py"]}])
         harness = write_fake_harness(self.repo.parent / "fake.sh", idle_script())
         real_which = shutil.which
-        with mock.patch.object(
-            sandbox_mod.shutil,
-            "which",
-            side_effect=lambda name, *a, **k: None if name == "srt" else real_which(name, *a, **k),
+        with (
+            mock.patch.object(
+                sandbox_mod.shutil,
+                "which",
+                side_effect=lambda name, *a, **k: None if name == "srt" else real_which(name, *a, **k),
+            ),
+            mock.patch.object(sandbox_mod.platform, "system", return_value="Darwin"),  # the srt backend
         ):
             err = self._init_refused(plan_path, harness)
         self.assertIn(sandbox_mod.SRT_MISSING, err)
@@ -2253,7 +2256,7 @@ class TestInitSandbox(_SandboxedRun):
         socket = make_tmpdir.call_args.args[0]
         self.addCleanup(self._clean_run_sandbox, socket)
         self.assertFalse(os.path.lexists(sandbox_mod.run_tmpdir(socket)))
-        self.assertFalse(os.path.lexists(sandbox_mod.control_dir((self.repo / ".git").resolve(), socket)))
+        self.assertFalse(os.path.lexists(sandbox_mod.control_dir(self.git_path(common=True), socket)))
 
 
 @unittest.skipUnless(_HAS_TMUX, "tmux is required for slice lifecycle tests")
@@ -2542,7 +2545,7 @@ class TestSandboxedResumeAfterStop(_SandboxedRun):
 class TestSandboxedDeveloperLaunch(_SandboxedRun):
     def test_start_slice_starts_the_server_launches_through_it_and_a_relaunch_reuses_it(self) -> None:
         leak = self.repo.parent / "leak"
-        self._sandboxed_run(sandbox_probe_developer_script(leak=leak, git_dir=self.repo / ".git"))
+        self._sandboxed_run(sandbox_probe_developer_script(leak=leak, git_dir=self.git_path()))
         # A start with the record present rewrites all three policies, so a lost one is repaired.
         (self.control / sandbox_mod.REVIEWER_POLICY_NAME).unlink()
         start_session = mock.Mock(side_effect=AssertionError("bare start_session on a sandboxed run"))
@@ -2661,10 +2664,8 @@ class TestSandboxedDeveloperLaunch(_SandboxedRun):
         # A reviewer launch is the one Popen with its own session; git's are not.
         launched = [call.args[0] for call in popen.call_args_list if call.kwargs.get("start_new_session")]
         tmpdir = sandbox_mod.read_record(self.control)["tmpdir"]
-        self.assertEqual(
-            launched[0][:7],
-            ["srt", "-s", str(reviewer_policy), "--", "env", f"TMPDIR={tmpdir}", f"CLAUDE_CODE_TMPDIR={tmpdir}"],
-        )
+        expected = [*sandbox_mod.launcher_argv(reviewer_policy), "--", "env", f"TMPDIR={tmpdir}"]
+        self.assertEqual(launched[0][: len(expected) + 1], [*expected, f"CLAUDE_CODE_TMPDIR={tmpdir}"])
         review = state_mod.load_state(self.run_dir, self.token)["slices"][0]["reviews"][0]
         self.assertIn("SANDBOX_RUNTIME=1", Path(review["artifact"]).read_text(encoding="utf-8"))
 

@@ -1,6 +1,6 @@
 # Sandboxed Runs: the Operator's Guide and the Sandbox Contract
 
-An optional, OS-enforced boundary around the processes a run launches: in Mode C the child PM, its Developers and its reviewers; in Mode B the Developers and reviewers. The boundary is Anthropic's `sandbox-runtime` (`srt`), a macOS Seatbelt plus egress-proxy wrapper. The toolkit starts it, verifies it and tears it down through one seam (`scripts/pm_lib/sandbox.py`); it does not become a containment layer of its own, so isolation stays the environment's job as [VISION.md](../../../docs/VISION.md) says. When no sandbox is asked for, nothing changes.
+An optional, OS-enforced boundary around the processes a run launches: in Mode C the child PM, its Developers and its reviewers; in Mode B the Developers and reviewers. On macOS the boundary is Anthropic's `sandbox-runtime` (`srt`), a Seatbelt plus egress-proxy wrapper; on Linux it is the toolkit's own launcher, `scripts/linux_sandbox.py`, which reads the same policy file and is described under *Linux*, the one section of this file that is Linux-specific (everything else holds on both, except where it names `srt`, Seatbelt or macOS). The toolkit starts it, verifies it and tears it down through one seam (`scripts/pm_lib/sandbox.py`); it does not become a containment layer of its own, so isolation stays the environment's job as [VISION.md](../../../docs/VISION.md) says. When no sandbox is asked for, nothing changes.
 
 This file is the single home of the sandbox contract: the enforcement table, the limitations, the base-policy refusals and warnings, the grants and denies the toolkit derives, the example policy and the per-harness facts. Every other document links here. What the Campaign Manager does is in [campaign-mode.md](campaign-mode.md) *Sandbox*; the run-state keys are in [run-state.md](run-state.md).
 
@@ -89,7 +89,7 @@ The session renders normally and an injected command fails with "operation not p
 
 ## Requirements
 
-- macOS: the toolkit refuses to start a sandboxed server elsewhere ("sandboxing is implemented for macOS only").
+- macOS or Linux: the toolkit refuses to start a sandboxed server elsewhere ("sandboxing is implemented for macOS and Linux only"). Linux's requirements are under *Linux*; the rest of this list is macOS's.
 - `srt` on `PATH` (`npm install -g @anthropic-ai/sandbox-runtime`), which needs Node 22.12 or newer (its `engines.node`) and, on macOS, ripgrep, which `srt`'s README lists for macOS (`brew install ripgrep`). Without `srt`, a sandboxed launch is refused: "srt is required for a sandboxed run; install @anthropic-ai/sandbox-runtime".
 - `tmux` 3.5a was tested; `run-shell` must return its command's exit status, which the probes rely on.
 
@@ -271,7 +271,7 @@ All network is denied by default; egress goes only through `srt`'s HTTP CONNECT 
 
 ## Mode C: a sandboxed campaign
 
-The owner writes the policy, commits it in the dossier as `sandbox.json` and pins it in the brief's `## Sandbox` section ([dossier-template.md](dossier-template.md) shows the pin line); `campaign-preflight` checks at every reconcile that it is tracked and unchanged, matches its pin, passes the base-policy refusals (`load_base_policy`; each warning a `note`) and `launch-child`'s check of write grants reaching `srt` and `node` (`check_binaries`), that the host is macOS, and that `srt` is on `PATH` (its version in the `ok` line). The derivation refusal of grants into the repository needs the worktree, so `launch-child` makes it, not `campaign-preflight`. The brief is the `brief.md` at the dossier root, the git toplevel of the launcher's directory: a `brief.md` anywhere else is not the brief, a launcher in no git repository has no brief and so is unpinned, any other failure to find the dossier root (a `git` that cannot say which repository the launcher lies in) refuses the launch rather than reading as unpinned, and a launcher whose given and real paths lie in different repositories (a symbolic link in from elsewhere) is refused, because which brief governs it would depend on the spelling (toolkit check, `find_brief`). A brief whose section is `none`, or that has none, runs unsandboxed.
+The owner writes the policy, commits it in the dossier as `sandbox.json` and pins it in the brief's `## Sandbox` section ([dossier-template.md](dossier-template.md) shows the pin line); `campaign-preflight` checks at every reconcile that it is tracked and unchanged, matches its pin, passes the base-policy refusals (`load_base_policy`; each warning a `note`) and `launch-child`'s check of write grants reaching `srt` and `node` (`check_binaries`), that the host is macOS or Linux, and that its sandbox runtime is available (`srt` on `PATH`, or on Linux the launcher's `check`; its version line in the `ok` line). The derivation refusal of grants into the repository needs the worktree, so `launch-child` makes it, not `campaign-preflight`. The brief is the `brief.md` at the dossier root, the git toplevel of the launcher's directory: a `brief.md` anywhere else is not the brief, a launcher in no git repository has no brief and so is unpinned, any other failure to find the dossier root (a `git` that cannot say which repository the launcher lies in) refuses the launch rather than reading as unpinned, and a launcher whose given and real paths lie in different repositories (a symbolic link in from elsewhere) is refused, because which brief governs it would depend on the spelling (toolkit check, `find_brief`). A brief whose section is `none`, or that has none, runs unsandboxed.
 
 `launch-child --sandbox <dossier>/sandbox.json` validates the policy before anything is created; after the worktree exists and `--setup` has run (on the host, unsandboxed, before any session exists), it creates the control and temp directories, derives and writes the effective and attach policies (`pm_inside` true; the launcher's directory readable), starts and verifies the server, writes the record and creates the child's session through the server. The manifest gains a `sandbox` block (`policy`, `policy_sha256`, `socket`, `control_dir`), and the command prints `WARNING:` lines for the policy's warnings, `sandbox: control dir <path>` and the `watch:` line in the attach-policy form. When the launcher's dossier brief pins a policy, `--sandbox` is required and must match the pin (toolkit check).
 
@@ -294,6 +294,71 @@ Watch a Developer with the attach command under *The boundary*, with the socket 
 - **Under a different `TMPDIR`** (both modes): the run's temp dir lies under the temp root the sandbox was set up under. A teardown run under another `TMPDIR` still kills the server and removes the control directory, leaves the temp dir in place and reports it, naming the difference; remove it by hand, or repeat the teardown under the original `TMPDIR`. One rule for both modes: the temp dir is reported in the notes and never makes a teardown incomplete, so `stop-child` exits 0 with the note and a Mode B run end records its `sandbox-stopped` event and exits 0, the note saying where the temp dir is. Either mode removes the control root `<common git dir>/pm-sandbox` too, once nothing else is in it.
 - **`stop --scavenge`**: with readable state and no token, it tears the sandbox down from the host-written record and writes no event, and a later `stop` with the token then finds nothing left to tear down and records none either (the event is an audit record; the teardown itself is complete); with unreadable state, it kills the server on `pm-run-<id>` when one answers, the id being `--run`'s or, when `--run` is absent, the run directory's name; no record is available then, so the `srt` pid is unknown and not waited for, and it exits 2 when the kill leaves sessions listed or the server cannot be checked; on a readable sandboxed run with the wrong `PM_TMUX_SOCKET` it prints the refusal and sweeps nothing.
 - **By hand**, the operator's step when the toolkit cannot (never the Campaign Manager's, for whom a failed teardown is a question to the owner): `tmux -L <socket> kill-server`, then remove `<common git dir>/pm-sandbox/<socket>/` and `$TMPDIR/pm-sandbox-<socket>`. A detached reviewer outlives the server, sandboxed and network-less; find it by the process group `stop-child` printed and kill it from the host.
+
+## Linux
+
+On Linux `launcher_argv` puts `python3 -I scripts/linux_sandbox.py run -s <policy> --` where macOS puts `srt -s <policy> --`, so the server, a Mode B reviewer's wrap and the attach client run under the launcher, and everything else in this file (the derived policies, the control directory, the probes, teardown) is unchanged. The launcher is standard-library Python, run by the same interpreter as the toolkit. The watch line `launch-child` prints is in the launcher's form; for a Mode B run, attach with `python3 -I <toolkit>/skills/project-manager/scripts/linux_sandbox.py run -s <control dir>/attach-policy.json -- tmux -L <socket> attach -t <session>`.
+
+**Requirements.** Linux on x86-64 or arm64; `bwrap` (bubblewrap) on `PATH` with unprivileged user namespaces; Landlock ABI 6 or newer (mainline 6.12, or a distribution backport: AlmaLinux 9.9's 5.14 kernel has it). `python3 -I scripts/linux_sandbox.py check` says what this host offers, or why it cannot sandbox, and is what `campaign-preflight` reports. Network namespaces are used when the host allows them and are not required.
+
+**The boundary** (OS: every layer is inherited by every process the server starts):
+
+| Layer | What it does |
+|---|---|
+| bubblewrap | a user and mount namespace over a read-only `/`; each existing `allowWrite` path bound writable, each `denyWrite` path read-only over it, each `denyRead` path hidden (a directory behind an empty tmpfs, a file behind `/dev/null`); mounts apply shallowest first, so a more specific entry wins. `/tmp`, `/run/user/<uid>`, the tmux socket directory and munge's socket directory are private and empty inside; an `allowRead` path beneath any hidden directory is re-exposed read-only, and the working directory is always readable; an `allowRead` or `allowWrite` path that would uncover a hidden directory is refused, as is a write grant that resolves to the toolkit's skills, an ancestor of its checkout, or the Python installation running the launcher |
+| Landlock | writes only beneath the writable binds; TCP connect only to the egress proxy's port, and no TCP bind; no signal, ptrace or abstract-socket contact with anything outside |
+| seccomp | sockets only of the Unix and netlink families or TCP over IP (no UDP, so no DNS from inside; no raw, packet, SCTP or MPTCP socket, which Landlock's TCP rule would not govern), no io_uring, no `TIOCSTI`/`TIOCLINUX` terminal injection |
+| egress proxy | in the launcher, on the host: HTTP `CONNECT` and plain HTTP to `allowedDomains` minus `deniedDomains`, by host and port, as `srt` matches them; `HTTP(S)_PROXY` inside point at it |
+| network namespace, when the host allows one | the sandbox has its own loopback and no route out; a relay inside forwards its proxy port to the launcher's proxy through a Unix socket |
+
+The tmux socket the derived policy names does not exist when the server starts. The launcher binds a private directory at the socket's directory, where Landlock lets the sandbox make sockets and nothing else (so the negative probe's file cannot be created), and hard-links the socket the server makes there to its real path, where the host's tmux clients find it; the launcher removes the link when it exits, and a stale one a killed launcher left is replaced at the next start.
+
+**Where Linux differs from macOS** (each the OS's, by the layer named):
+
+- **Paths must exist to be granted or denied** (bubblewrap). A missing `allowWrite` path is not granted; a `**` pattern is ignored with a note; other patterns are expanded once, at start. A missing `denyWrite` path inside a write grant is denied by mounting an empty read-only file there, which leaves that empty file behind on the host (a linked worktree's `config.worktree`, for instance, which git treats as empty configuration).
+- **A plain checkout is refused** (toolkit check, in `derive_policy`): a pane could create `.git/commondir` or `.git/gitdir`, which git honours and which cannot be pre-created harmlessly, so a sandboxed run on Linux needs a linked worktree. Mode C always has one; for Mode B, `git worktree add` one and `init` there.
+- **Branch refs are granted by directory** (Landlock grants directories, not file names): the directories holding the branch's ref and reflog, created when absent, instead of the literal files. A branch in the same directory is writable too: a campaign node's `campaign/<id>/<node>` shares `refs/heads/campaign/<id>/` with its sibling nodes (never `main` or the integration branch), and a branch with no `/` in its name shares `refs/heads/` with every top-level branch. `packed-refs.lock` is not granted, so a ref pack from inside fails, as on macOS.
+- **The proxy port is open to every address** (Landlock filters TCP by port, not host), so a listener on that port number anywhere is reachable; the port is ephemeral and changes every start. With network namespaces this residual does not exist.
+- **`allowLocalBinding: true` without network namespaces leaves every TCP connection open** (the launcher prints a `WARNING:`), because Landlock cannot open loopback alone. OpenCode v2 needs it (see *Per-harness facts*), so an OpenCode seat on a host without network namespaces has no egress filtering for traffic that ignores the proxy variables. With network namespaces it opens the sandbox's private loopback only.
+- **Pathname Unix sockets are not filtered** (Landlock ABI 6 does not govern their `connect`): a socket outside the private directories is reachable when its owner's permissions allow, as system services' are (the NSS daemon's, for instance, which user lookups need). Keep agent and editor sockets under `/tmp` or `/run/user`, or deny them by path.
+- **Reads of other processes** are visible in `/proc` (no pid namespace: the toolkit reads the tmux server's host pid), but Landlock denies `ptrace`-mode access, so their environments and memory are not readable, and signals to them fail.
+- **`enableWeakerNetworkIsolation` and `allowPty`** have no Linux meaning; terminals always work.
+
+**Slurm.** With `"slurm": true` in the base policy (Linux only; ignore it on macOS), `sbatch`, `squeue`, `scancel`, `sacct`, `sinfo`, `scontrol show` and `sacctmgr show` inside reach the host's Slurm through a broker in the launcher; every other Slurm command (`srun`, `salloc`, `sinteractive`, ...) fails at once, and munge's hidden socket means no Slurm command can authenticate on its own, so no work starts outside the sandbox. Without the key, every Slurm command fails at once. The broker:
+
+- takes a batch script only from inside a write grant, with its `#SBATCH` lines, and submits on `sbatch`'s standard input a wrapper that runs it under this same policy on the compute node: Landlock, seccomp and the private `/tmp` as on the login node, the node's devices (GPUs) visible, `$JOBFS` and the job's `$TMPDIR` writable, and Slurm commands unavailable, so a job cannot submit or step further work;
+- opens the job's `--output`, `--error` and `--input` inside that sandbox, with Slurm's `%j`, `%x`, `%A`, `%a`, `%N` and `%u` patterns (Slurm itself writes only to `/dev/null`), and passes `--ignore-pbs`;
+- refuses `--export`, `--export-file`, `--get-user-env`, `--container`, `--container-id`, `--bb`, `--bbf`, `--nodefile`, `--uid` and `--gid`, which Slurm would carry out on the host, however abbreviated, and a bundled short option (`-Ho`) that could hide one; and `--wrap` (no script file) and `--wait` (a job it could not record until it ended);
+- records the job ids it submitted beside the policy file (`<policy>.slurm-jobs`, in the host-only control directory), and shows `squeue`, `sacct` and `scontrol show job` only those jobs and lets `scancel` cancel only those. Resource limits are the queue's business, not the broker's.
+
+A job's script runs at the job's start, not as submitted (the sandbox could edit it in between, inside its own grants). Launcher errors before the job's sandbox exists go nowhere but the exit code (`sacct`). Signals reach the script as without the sandbox: the launcher and bubblewrap ignore `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGUSR1` and `SIGUSR2` and the launcher forwards each to the sandboxed process, so `--signal=B:USR1@60` and the time limit's `SIGTERM` leave a script its grace period; the same holds for the server and the attach client. A terminating signal that arrives in the first moments of a start, after bubblewrap forks and before the sandboxed process restores its signals, is lost; every cancellation path here (Slurm after its kill wait, a review's timeout, a server's teardown) follows with `SIGKILL`.
+
+**An example base policy for an HPC login node** (a Claude Code or Codex child, results on the cluster's shared project storage; the paths are placeholders):
+
+```json
+{
+  "network": {
+    "allowedDomains": ["api.anthropic.com", "platform.claude.com", "chatgpt.com", "ab.chatgpt.com"],
+    "deniedDomains": []
+  },
+  "filesystem": {
+    "denyRead": ["~/.ssh", "~/.config/gh", "~/.git-credentials", "~/.netrc", "~/.claude/projects"],
+    "allowRead": [],
+    "allowWrite": [
+      "/<project-storage>/<campaign-results>",
+      "~/.claude/todos", "~/.claude/debug", "~/.claude/statsig", "~/.claude/shell-snapshots",
+      "~/.claude/session-env", "~/.claude/sessions", "~/.claude/tasks", "~/.claude/file-history",
+      "~/.claude/cache", "~/.codex"
+    ],
+    "denyWrite": ["~/.claude/settings.json", "~/.claude/CLAUDE.md", "~/.claude/skills", "~/.codex/config.toml", "~/.codex/auth.json"]
+  },
+  "slurm": true
+}
+```
+
+Grant directories rather than files a harness replaces by rename (a file grant allows writing in place only). Seats read their logins (`~/.claude/.credentials.json`, `~/.codex/auth.json`), as on macOS; whether a token refresh inside needs a write grant on its file has not been observed. Claude Code also tries `mcp-proxy.anthropic.com` (claude.ai connectors) and a telemetry host; refusing them is harmless.
+
+*Tested* on AlmaLinux 9.9 (kernel 5.14, Landlock ABI 6, no unprivileged network namespaces), bubblewrap 0.6.3, tmux 3.2a, Slurm 25.11 and Python 3.15: the real-server tests in `tests/test_sandbox.py`, the boundary test in `tests/test_linux_sandbox.py`, Claude Code answering a prompt inside under the example's Claude grants with `~/.claude.json` read-only, and a batch job submitted from inside that ran sandboxed on a compute node. The network-namespace path has not been run (the test host does not allow it).
 
 ## Troubleshooting
 

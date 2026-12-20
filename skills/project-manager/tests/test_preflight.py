@@ -512,7 +512,7 @@ class TestPreflightSandbox(PreflightTestCase):
         for patcher in (
             mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}),
             mock.patch.object(sandbox, "check_binaries"),
-            mock.patch.object(preflight.platform, "system", return_value="Darwin"),
+            mock.patch.object(sandbox.platform, "system", return_value="Darwin"),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -577,7 +577,7 @@ class TestPreflightSandbox(PreflightTestCase):
             "ok    sandbox.json is committed and unchanged",
             "ok    sandbox.json matches its pin",
             "ok    sandbox.json is a valid sandbox policy",
-            "ok    srt 0.0.81-test on PATH",
+            "ok    sandbox runtime: 0.0.81-test",
         ):
             self.assertIn(f"{line}\n", out)
         notes = [line for line in out.splitlines() if line.startswith("note  sandbox policy")]
@@ -620,7 +620,8 @@ class TestPreflightSandbox(PreflightTestCase):
         self.pin_sandbox(policy=self.policy)
         with (
             mock.patch.object(sandbox, "check_binaries", side_effect=PmError("stand-in: grant reaches srt")),
-            mock.patch.object(preflight.platform, "system", return_value="Linux"),
+            mock.patch.object(sandbox, "runtime_missing", return_value=None),
+            mock.patch.object(sandbox.platform, "system", return_value="Windows"),
         ):
             code, out = self.run_preflight()
         self.assertEqual(code, 1, out)
@@ -628,13 +629,14 @@ class TestPreflightSandbox(PreflightTestCase):
         self.assert_failed_with_instruction(
             out, "sandbox.json passes launch-child's srt checks", "stand-in: grant reaches srt"
         )
-        self.assert_failed_with_instruction(out, "sandboxing is supported on this host", "macOS only")
+        self.assert_failed_with_instruction(out, "sandboxing is supported on this host", "macOS and Linux only")
 
-    def test_srt_absent_fails_when_a_policy_is_pinned(self) -> None:
+    def test_an_absent_sandbox_runtime_fails_when_a_policy_is_pinned(self) -> None:
         self.pin_sandbox(policy=self.policy)
-        code, out = self.run_preflight(srt_present=False)
+        with mock.patch.object(sandbox, "srt_version", side_effect=PmError(sandbox.SRT_MISSING)):
+            code, out = self.run_preflight(srt_present=False)
         self.assertEqual(code, 1, out)
-        self.assert_failed_with_instruction(out, "srt on PATH", "srt is required")
+        self.assert_failed_with_instruction(out, "sandbox runtime available", "srt is required")
 
     def test_ref_packing_must_be_off_when_a_policy_is_pinned(self) -> None:
         """A ref pack prunes the directory a sandboxed child's branch ref needs: either setting unset is a failure

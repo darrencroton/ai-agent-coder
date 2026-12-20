@@ -39,7 +39,7 @@ Each skill's `SKILL.md` is the source of truth for its own triggers, workflow, a
 
 ## Tests
 
-- Project Manager: `python3 -m unittest discover -s skills/project-manager/tests -p 'test_*.py'`. Tests needing `tmux` self-skip when it is absent, and the sandbox tests that start a real server (`requires_srt`) self-skip without `srt` or off macOS, as on CI's Linux runner, so run them on a Mac with `srt` installed before changing the sandbox; no test needs a real coding CLI (runtime tests inject fake harnesses). Module layout: `skills/project-manager/README.md` → "Maintainer map".
+- Project Manager: `python3 -m unittest discover -s skills/project-manager/tests -p 'test_*.py'`. Tests needing `tmux` self-skip when it is absent, and the sandbox tests that start a real server (`requires_srt`) self-skip without a sandbox runtime (`srt` on macOS; on Linux, a host `scripts/linux_sandbox.py check` accepts), as on CI's runner, so run them on a Mac with `srt` and on a Linux host with bubblewrap and Landlock ABI 6 before changing the sandbox; no test needs a real coding CLI (runtime tests inject fake harnesses). Module layout: `skills/project-manager/README.md` → "Maintainer map".
 - The PM modules are independent and safe to run in parallel, which is roughly 2.5x faster than the serial discover above:
   `cd skills/project-manager/tests && for m in test_*.py; do python3 -m unittest "${m%.py}" & done; wait`
   Each test process pins its own tmux server (`PM_TMUX_SOCKET=pm-tests-<pid>`), so parallel runs cannot collide with each other — or with the tmux sessions you are working in. Never point the suite at the default tmux server, and never run a bare `tmux kill-server`: both reach the operator's own sessions.
