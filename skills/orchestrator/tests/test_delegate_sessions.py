@@ -310,6 +310,34 @@ class DelegateSessionTests(unittest.TestCase):
         self.assertEqual(session_id, matching_id)
         self.assertEqual(session_path, matching)
 
+    def test_codex_session_id_is_read_from_the_stderr_banner(self):
+        # `codex exec` prints its start-up banner, session id included, on stderr.
+        session_id = "01a2932a-3981-7fb0-a2a6-6c25db223140"
+        errfile = self.root / "err.txt"
+        errfile.write_text(f"OpenAI Codex v0.179.0\n--------\nsession id: {session_id}\n--------\nuser\n", encoding="utf-8")
+        entry = {
+            "tool": "codex",
+            "command": ["codex", "exec", "prompt", "-C", str(self.root)],
+            "outfile": str(self.root / "empty-output.txt"),
+            "errfile": str(errfile),
+            "started_at": datetime.fromtimestamp(time.time() - 1, timezone.utc).isoformat(),
+        }
+        # The answer on stdout may quote another id; the stderr banner wins.
+        Path(entry["outfile"]).write_text("session id: 87654321-4321-4321-4321-cba987654321\n", encoding="utf-8")
+        with mock.patch.object(delegate_sessions, "codex_session_root", return_value=self.root):
+            self.assertEqual(delegate_sessions.resolve_launch_session(entry), (session_id, None))
+            # A known id never falls back to a correlating rollout of another session.
+            self.write_rows(
+                "rollout-87654321-4321-4321-4321-cba987654321.jsonl",
+                [
+                    {"type": "session_meta", "payload": {"cwd": str(self.root)}},
+                    {"type": "event_msg", "payload": {"type": "user_message", "message": "prompt"}},
+                ],
+            )
+            self.assertIsNone(delegate_sessions.resolve_session_path(entry))
+            transcript = self.write_rows(f"rollout-{session_id}.jsonl", [{"type": "session_meta", "payload": {}}])
+            self.assertEqual(delegate_sessions.resolve_launch_session(entry), (session_id, transcript))
+
     def test_codex_ambiguous_identical_sessions_are_null(self):
         repo = self.root / "repo"
         repo.mkdir()

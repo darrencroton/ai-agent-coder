@@ -43,6 +43,7 @@ from delegate_contract import (
     validate_contract,
 )
 from delegate_sessions import (
+    codex_session_id_from_launch_output,
     configured_session_id,
     extract_session_text,
     infer_tool_name,
@@ -366,6 +367,44 @@ def load_manifest(run_dir: Path) -> dict[str, Any]:
 
 def save_manifest(run_dir: Path, manifest: dict[str, Any]) -> None:
     write_json(manifest_path(run_dir), manifest)
+
+
+def backfill_session_ids(run_dir: Path, entries: list[dict[str, Any]]) -> None:
+    """Persist a Codex session id the launch-time capture missed, in place.
+
+    Codex prints its id in a start-up banner, which a cold start on a shared
+    filesystem can delay past the launch wait. The banner is this launch's own
+    output, so it is the only evidence trusted here: transcript correlation is
+    not, because long after launch a later run with the same prompt could be
+    the sole match. Call without holding the manifest lock.
+    """
+    for entry in entries:
+        if entry.get("session_id") or entry.get("tool") != "codex" or entry.get("parent_session_id"):
+            continue
+        try:
+            session_id = codex_session_id_from_launch_output(entry)
+            # With an id known, the resolver accepts only that id's transcript.
+            session_path = resolve_session_path(dict(entry, session_id=session_id)) if session_id else None
+        except Exception as exc:
+            # Discovery is additive evidence, exactly as at launch: never fatal.
+            print(f"WARNING: session capture failed for {entry.get('label')}: {exc}", file=sys.stderr)
+            continue
+        if not session_id:
+            continue
+        with hold_manifest_lock(run_dir):
+            manifest = load_manifest(run_dir)
+            stored = manifest.get("delegates", {}).get(entry.get("label"))
+            if stored is None:
+                continue
+            if not stored.get("session_id"):
+                stored["session_id"] = session_id
+                if session_path is not None:
+                    stored["session_path"] = str(session_path)
+                save_manifest(run_dir, manifest)
+            # Report what the manifest holds, whoever wrote it.
+            entry["session_id"] = stored["session_id"]
+            if stored.get("session_path"):
+                entry["session_path"] = stored["session_path"]
 
 
 def ensure_manifest(run_dir: Path) -> dict[str, Any]:
@@ -773,6 +812,11 @@ def start_tracked_delegate(
         manifest = ensure_manifest(run_dir)
         delegate_entry = manifest["delegates"].get(label)
         if delegate_entry is not None:
+            if delegate_entry.get("session_id") and delegate_entry["session_id"] != session_id:
+                # A concurrent backfill already committed the banner id: it wins.
+                session_id = delegate_entry["session_id"]
+                stored_path = delegate_entry.get("session_path")
+                session_path = Path(stored_path) if isinstance(stored_path, str) else None
             delegate_entry["session_id"] = session_id
             if session_path is not None:
                 delegate_entry["session_path"] = str(session_path)
@@ -886,6 +930,13 @@ def resolve_continuation_parent(run_dir: Path, contract: dict[str, Any]) -> dict
     child_match = CONTINUATION_SUFFIX_RE.search(contract["label"])
     assert child_match is not None, "validate_contract must reject a continuation label without an -rN suffix"
     child_root = contract["label"][: child_match.start()]
+
+    # Give a parent whose session id was missed at launch one more lookup
+    # before the checks below require it (backfill takes the lock itself).
+    if manifest_path(run_dir).exists():
+        known_parent = load_manifest(run_dir).get("delegates", {}).get(parent_label)
+        if known_parent is not None:
+            backfill_session_ids(run_dir, [known_parent])
 
     with hold_manifest_lock(run_dir):
         manifest = ensure_manifest(run_dir)
@@ -1114,6 +1165,7 @@ def command_status(args: argparse.Namespace) -> int:
     run_dir = resolve_run_dir(args.run_dir)
     manifest = load_manifest(run_dir)
     entries = iter_selected_delegates(manifest, args.label)
+    backfill_session_ids(run_dir, entries)
     statuses = [delegate_status(entry) for entry in entries]
     if args.json:
         print(json.dumps(statuses, indent=2, sort_keys=True))
@@ -1134,6 +1186,7 @@ def command_activity(args: argparse.Namespace) -> int:
     run_dir = resolve_run_dir(args.run_dir)
     manifest = load_manifest(run_dir)
     entries = iter_selected_delegates(manifest, args.label)
+    backfill_session_ids(run_dir, entries)
     now = time.time()
     activity_rows: list[dict[str, Any]] = []
 
@@ -1207,8 +1260,11 @@ def command_wait(args: argparse.Namespace) -> int:
     deadline = None if args.timeout is None else time.time() + args.timeout
     while True:
         manifest = load_manifest(run_dir)
-        statuses = [delegate_status(entry) for entry in iter_selected_delegates(manifest, args.label)]
+        entries = iter_selected_delegates(manifest, args.label)
+        statuses = [delegate_status(entry) for entry in entries]
         if not any(status["running"] for status in statuses):
+            backfill_session_ids(run_dir, entries)
+            statuses = [delegate_status(entry) for entry in entries]
             # A nonzero returncode is the usual failure signature, but a
             # wrapper that died before writing any status file has
             # returncode=None too (see delegate_status) - catch that via the

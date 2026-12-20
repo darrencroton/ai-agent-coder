@@ -970,6 +970,58 @@ class DelegateContractTests(unittest.TestCase):
                     delegate_jobs.resolve_continuation_parent(self.run_dir, contract)
                 self.assertEqual(raised.exception.issues[0].code, expected_code)
 
+    def test_a_codex_session_id_missed_at_launch_is_backfilled_and_persisted(self):
+        # A slow Codex start can outlast the launch-time capture, leaving the
+        # manifest id null; status and continuation must look again.
+        session_id = "01a2932a-3981-7fb0-a2a6-6c25db223140"
+        banner = f"OpenAI Codex v0.179.0\nsession id: {session_id}\n"
+        policy = dict(self.policy, required_tools=["codex"])
+        empty_store = mock.patch.object(delegate_sessions, "codex_session_root", return_value=self.root / "none")
+        for label, read in (
+            ("01-codex-status", lambda label: self.status_session_id(label)),
+            ("02-codex-parent", lambda label: self.continuation_session_id(policy, label)),
+        ):
+            with self.subTest(label=label), empty_store:
+                parent = self.add_terminal_parent(delegate_jobs, label=label, tool="codex", session_id=None)
+                Path(parent["errfile"]).write_text(banner, encoding="utf-8")
+                self.assertEqual(read(label), session_id)
+                stored = delegate_jobs.load_manifest(self.run_dir)["delegates"][label]
+                self.assertEqual(stored["session_id"], session_id)
+
+        # Without a banner, a later backfill never trusts transcript correlation:
+        # long after launch, another run's rollout could be the only match.
+        store = self.root / "codex-store"
+        store.mkdir()
+        label = "03-codex-no-banner"
+        self.add_terminal_parent(delegate_jobs, label=label, tool="codex", session_id=None)
+        manifest = delegate_jobs.load_manifest(self.run_dir)
+        manifest["delegates"][label].update(
+            command=["codex", "exec", "same prompt", "-C", str(self.repo)],
+            started_at=delegate_jobs.iso_now(),
+        )
+        delegate_jobs.save_manifest(self.run_dir, manifest)
+        (store / "rollout-87654321-4321-4321-4321-cba987654321.jsonl").write_text(
+            json.dumps({"type": "session_meta", "payload": {"cwd": str(self.repo)}})
+            + "\n"
+            + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "same prompt"}})
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(delegate_sessions, "codex_session_root", return_value=store):
+            self.assertIsNotNone(delegate_sessions.resolve_session_path(manifest["delegates"][label]))  # it would match
+            self.assertIsNone(self.status_session_id(label))
+
+    def status_session_id(self, label: str) -> str | None:
+        args = mock.Mock(run_dir=str(self.run_dir), label=label, json=True)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(delegate_jobs.command_status(args), 0)
+        return json.loads(output.getvalue())[0]["session_id"]
+
+    def continuation_session_id(self, policy: dict, label: str) -> str | None:
+        request = dict(self.request, tool="codex", label=f"{label}-r1", parent_label=label)
+        contract = delegate_contract.validate_contract(policy, request, self.run_dir)
+        return delegate_jobs.resolve_continuation_parent(self.run_dir, contract)["parent_session_id"]
+
     def test_continuation_accepts_each_terminal_parent_state(self):
         for index, state in enumerate(("completed", "cancelled", "failed"), start=1):
             with self.subTest(state=state):

@@ -173,6 +173,24 @@ def codex_session_id_from_output(path: Path, *, max_bytes: int = 8192) -> str | 
     return match.group(1) if match else None
 
 
+def codex_session_id_from_launch_output(entry: dict[str, Any]) -> str | None:
+    """The id in the ``session id:`` banner `codex exec` prints at start-up.
+
+    Current Codex builds print the banner to stderr, so stderr is checked first:
+    stdout holds the agent's answer, which could quote another session's id.
+    Stdout is still read for builds that print the banner there. The banner is
+    the delegate's own output, so an id found here is owned by this launch
+    without any transcript correlation.
+    """
+    for key in ("errfile", "outfile"):
+        value = entry.get(key)
+        if isinstance(value, str) and value:
+            session_id = codex_session_id_from_output(Path(value))
+            if session_id:
+                return session_id
+    return None
+
+
 def configured_session_id(command: list[str]) -> str | None:
     """The session id a launch sets for itself: Claude's and Copilot's
     ``--session-id``, or OpenCode's ``--session`` (which creates the session
@@ -315,21 +333,27 @@ def resolve_codex_session_path(entry: dict[str, Any], *, wait_seconds: float = 0
 
     session_id = entry.get("session_id")
     if not isinstance(session_id, str) or not session_id:
-        outfile = Path(entry["outfile"])
-        session_id = codex_session_id_from_output(outfile)
+        session_id = codex_session_id_from_launch_output(entry)
 
     session_root = codex_session_root()
-    if session_id and session_root.exists():
-        exact_matches = sorted(session_root.rglob(f"*{session_id}.jsonl"))
-        if exact_matches:
-            return exact_matches[-1]
+    deadline = time.time() + max(wait_seconds, 0.0)
+    if session_id:
+        # A known id names its transcript: never fall back to correlation,
+        # which could pick another session's rollout.
+        while True:
+            if session_root.exists():
+                exact_matches = sorted(session_root.rglob(f"*{session_id}.jsonl"))
+                if exact_matches:
+                    return exact_matches[-1]
+            if time.time() >= deadline:
+                return None
+            time.sleep(0.5)
 
     prompt = prompt_from_command(command)
     workdir = codex_workdir_from_command(command)
     started_at = parse_iso(entry.get("started_at"))
     if not prompt or workdir is None or started_at is None:
         return None
-    deadline = time.time() + max(wait_seconds, 0.0)
 
     while True:
         matches: list[tuple[float, Path]] = []
@@ -820,11 +844,14 @@ def resolve_launch_session(entry: dict[str, Any], *, wait_seconds: float = 0.0) 
         return session_id, session_path
 
     if tool == "codex":
-        outfile = entry.get("outfile")
-        session_id = None
-        if isinstance(outfile, str) and outfile:
-            session_id = codex_session_id_from_output(Path(outfile))
+        # Resolve the transcript first: it may wait, and the banner is read
+        # afterwards so a slow start still has time to print it.
         session_path = resolve_codex_session_path(entry, wait_seconds=wait_seconds)
+        session_id = codex_session_id_from_launch_output(entry)
+        if session_id is not None and session_path is not None and session_id_from_path(session_path) != session_id:
+            # The banner appeared after correlation chose a transcript: the
+            # banner is authoritative, so never pair it with another rollout.
+            session_path = None
         if session_id is None and session_path is not None:
             session_id = session_id_from_path(session_path)
         return session_id, session_path

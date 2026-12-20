@@ -38,7 +38,7 @@ The remedy is a per-host choice, never an automatic fallback: set `ORCHESTRATOR_
 
 ## Lifecycle
 
-Codex does not accept a caller-set session ID at first launch. The helper captures one only from launch output or a rollout JSONL record correlated by prompt, repository, and start time; unresolved ownership remains `null`. Owned transcript activity and assistant output drive health and extraction, with captured output as the fallback. Preserve vendor transcript fields such as `role: assistant`; they are external transcript schema, not orchestrator roles.
+Codex does not accept a caller-set session ID at first launch. The helper captures one only from the `session id:` banner in launch output (current `codex exec` prints it to stderr, so both captured streams are read) or a rollout JSONL record correlated by prompt, repository, and start time; unresolved ownership remains `null`. A cold start can outlast the launch-time capture, so a `null` ID is recovered from the banner alone by `status`, `activity`, `wait` and the continuation check, and saved; a known ID only ever selects its own rollout file, never a correlated one. Owned transcript activity and assistant output drive health and extraction, with captured output as the fallback. Preserve vendor transcript fields such as `role: assistant`; they are external transcript schema, not orchestrator roles.
 
 Use `delegate_jobs.py activity`, `wait`, `extract`, and `cancel`. A validated continuation composes `codex exec resume <captured-id>` from a fresh same-run request with `parent_label` and an advancing `-rN` label. The shared parent-identity and policy rules are defined in [delegate-contract.md](delegate-contract.md#validated-continuation); do not invoke raw resume commands.
 
