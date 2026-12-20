@@ -71,9 +71,8 @@ def compose_reviewer_command(
     """Compose a one-shot reviewer invocation for `tool`. Unsupported tool
     names, and a non-default `effort` for qwen (whose tested one-shot command
     has no effort/reasoning flag), fail closed with `PmError` rather than
-    silently dropping the request. opencode takes effort as `--variant`; note
-    this is the one-shot `opencode run` only, so it does NOT apply to the
-    Developer seat's interactive TUI (see profiles.py).
+    silently dropping the request. opencode takes effort as the model's
+    `#variant`, so it needs a model.
 
     `sandboxed` is true when the reviewer will run inside an `srt` sandbox,
     where no harness can start a sandbox of its own (nesting fails with exit
@@ -133,13 +132,15 @@ def compose_reviewer_command(
         return command
 
     if tool == "opencode":
+        # Effort is the model's `#variant`; the launch path verifies it.
+        if effort and not model:
+            raise PmError("an opencode reviewer effort is the model's #variant; name the model, or omit the effort")
         command = ["opencode", "run", prompt]
         if model:
-            command.extend(["-m", model])
-        # opencode's reasoning-effort control; the launch path verifies it.
-        if effort:
-            command.extend(["--variant", effort])
-        command.extend(["--agent", "plan", "--auto", "--dir", repo_str])
+            command.extend(["-m", f"{model}#{effort}" if effort else model])
+        # The repository is the reviewer's working directory (see the launch);
+        # `--standalone` keeps the agent under this process, inside any sandbox.
+        command.extend(["--agent", "plan", "--auto", "--standalone"])
         return command
 
     if tool == "qwen":

@@ -535,7 +535,7 @@ def _check_launch_preconditions(
         raise PmError(f"harness command could not be parsed: {command!r} ({exc})") from exc
     if not argv:
         raise PmError("harness command is blank")
-    executable = argv[0]
+    executable = profiles.command_executable(argv)
     if shutil.which(executable) is None:
         raise PmError(f"harness executable not found on PATH: {executable}")
 

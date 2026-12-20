@@ -47,6 +47,7 @@ from delegate_sessions import (
     extract_session_text,
     infer_tool_name,
     looks_like_codex_exec_transcript,
+    opencode_prompt_stored,
     resolve_launch_session,
     resolve_session_path,
     session_activity,
@@ -722,7 +723,7 @@ def start_tracked_delegate(
         )
         try:
             initial_session_id = continuation.get("parent_session_id") if continuation else None
-            if initial_session_id is None and tool_name in {"claude", "copilot"}:
+            if initial_session_id is None and tool_name in {"claude", "copilot", "opencode"}:
                 initial_session_id = configured_session_id(command)
 
             manifest["delegates"][label] = {
@@ -833,10 +834,6 @@ def write_contract_feedback(run_dir: Path, label: str, exc: DelegateContractErro
     return payload
 
 
-def _effort_issue(code: str, detail: str, remediation: str) -> DelegateContractError:
-    return DelegateContractError([ContractIssue(code, "effort", detail, remediation)])
-
-
 def assert_codex_sandbox_usable(contract: dict[str, Any]) -> None:
     """Fail a Codex launch early if this host cannot start Codex's OS sandbox.
 
@@ -874,63 +871,6 @@ def assert_codex_sandbox_usable(contract: dict[str, Any]) -> None:
             )
         ]
     )
-
-
-def assert_opencode_variant_supported(contract: dict[str, Any]) -> None:
-    """Fail closed unless the requested effort is a variant the model declares.
-
-    OpenCode sends effort as ``--variant`` but accepts an unknown name
-    silently and runs at the model's default, so an unverified variant is a
-    silent effort downgrade. Checked here rather than in
-    ``compose_delegate_command``, which stays pure and I/O-free.
-    """
-    effort = contract["effort"]
-    model = contract["model"]
-    if contract["tool"] != "opencode" or effort == "default":
-        return
-    if model == "default":
-        raise _effort_issue(
-            "unverifiable-effort",
-            "a non-default OpenCode effort needs an explicit model: effort is sent as --variant, "
-            "which is per-model and cannot be verified against 'default'",
-            "Name the exact model, or set effort to 'default'.",
-        )
-    try:
-        result = subprocess.run(
-            ["opencode", "models", model.split("/", 1)[0], "--verbose"], check=False, capture_output=True, text=True
-        )
-    except OSError as exc:  # opencode missing or not executable
-        raise _effort_issue(
-            "unverifiable-effort",
-            f"the OpenCode model inventory query could not run: {exc}",
-            "Install/authenticate OpenCode, or set effort to 'default'.",
-        ) from exc
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or f"exit {result.returncode}").strip()
-        raise _effort_issue(
-            "unverifiable-effort",
-            f"could not read the OpenCode model inventory to verify variant {effort!r}: {detail}",
-            "Fix the inventory query, or set effort to 'default'.",
-        )
-    lines = (result.stdout or "").splitlines()
-    try:
-        index = next(i for i, line in enumerate(lines) if line.strip() == model)
-        metadata, _ = json.JSONDecoder().raw_decode("\n".join(lines[index + 1 :]).lstrip())
-    except (StopIteration, json.JSONDecodeError, TypeError) as exc:
-        raise _effort_issue(
-            "unverifiable-effort",
-            f"OpenCode model {model!r} is absent from the inventory or its metadata did not parse",
-            "Use the exact configured model id, or set effort to 'default'.",
-        ) from exc
-    variants = metadata.get("variants") if isinstance(metadata, dict) else None
-    supported = tuple(sorted(variants)) if isinstance(variants, dict) else ()
-    if effort not in supported:
-        raise _effort_issue(
-            "unsupported-effort",
-            f"OpenCode model {model!r} does not offer variant {effort!r} "
-            f"(offers: {', '.join(supported) if supported else 'none'})",
-            "Choose an offered variant, or set effort to 'default'.",
-        )
 
 
 def resolve_continuation_parent(run_dir: Path, contract: dict[str, Any]) -> dict[str, Any] | None:
@@ -1012,6 +952,23 @@ def resolve_continuation_parent(run_dir: Path, contract: dict[str, Any]) -> dict
                     )
                 ]
             )
+        # OpenCode's id is reserved at launch and `--session` creates a session
+        # it does not find, so a parent stopped before OpenCode stored its
+        # prompt would "continue" without that prompt's skills — as a fresh
+        # session, or after only another launch's prompt in the same session.
+        parent_command = parent.get("command")
+        parent_prompt = parent_command[2] if isinstance(parent_command, list) and len(parent_command) > 2 else None
+        if parent.get("tool") == "opencode" and not opencode_prompt_stored(parent_session_id.strip(), parent_prompt):
+            raise DelegateContractError(
+                [
+                    ContractIssue(
+                        "continuation-session-unavailable",
+                        "parent_label",
+                        f"OpenCode never stored continuation parent {parent_label!r}'s prompt",
+                        "Launch a fresh delegate instead of a continuation.",
+                    )
+                ]
+            )
 
         parent_match = CONTINUATION_SUFFIX_RE.search(parent_label)
         continuation_index = int(child_match.group(1))
@@ -1065,7 +1022,6 @@ def command_launch(args: argparse.Namespace) -> int:
             label = request["label"].strip()
         contract = validate_contract(policy, request, run_dir)
         label = contract["label"]
-        assert_opencode_variant_supported(contract)
         assert_codex_sandbox_usable(contract)
         continuation = resolve_continuation_parent(run_dir, contract)
         # A resumed session already holds the parent's skill bundle; re-embed only when the skills differ.
@@ -1415,6 +1371,10 @@ def command_runner(args: argparse.Namespace) -> int:
         child = subprocess.Popen(
             command,
             cwd=args.cwd,
+            # A launcher running inside an OpenCode seat carries that seat's
+            # model pin (OPENCODE_CONFIG_CONTENT); a delegate's model is its
+            # request's, never the launcher's.
+            env={name: value for name, value in os.environ.items() if name != "OPENCODE_CONFIG_CONTENT"},
             stdin=subprocess.DEVNULL,
             stdout=stdout_handle,
             stderr=stderr_handle,

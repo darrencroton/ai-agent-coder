@@ -13,6 +13,7 @@ unrelated word.
 
 from __future__ import annotations
 
+import itertools
 import os
 import shutil
 import subprocess
@@ -469,6 +470,11 @@ class TestVisiblePaneExcludesScrollback(unittest.TestCase):
         self.addCleanup(sessions.force_stop, session)
         subprocess.run(
             tmux_argv("set-option", "-t", session, "window-size", "manual"), check=False, capture_output=True
+        )
+        # tmux 3.2 sizes a detached window to its default (80x24) whatever -x/-y
+        # say; resizing once the size is manual pins the 5 rows on every version.
+        subprocess.run(
+            tmux_argv("resize-window", "-t", session, "-x", "80", "-y", "5"), check=False, capture_output=True
         )
 
         deadline = time.monotonic() + 10.0
@@ -1051,6 +1057,35 @@ class TestWaitUntilReady(TmuxSessionTestCase):
         with self.assertRaises(PmError) as ctx:
             sessions.wait_until_ready(name, "fakeharness", deadline_seconds=5.0)
         self.assertIn("exited", str(ctx.exception))
+
+
+class TestOpencodeReadinessWaitsForTheRequestedModel(unittest.TestCase):
+    """OpenCode's TUI shows its banner with a default model until the
+    requested model's provider has loaded, so the requested model is part of
+    readiness, not a one-shot check made the moment the banner appears."""
+
+    BANNER = 'Ask anything… "Fix a TODO"\n'
+
+    def _wait(self, **pane_text) -> None:
+        with (
+            mock.patch.object(sessions, "session_exists", return_value=True),
+            mock.patch.object(sessions, "pane_text", **pane_text),
+            mock.patch.object(sessions.time, "sleep"),
+        ):
+            sessions.wait_until_ready("s", "opencode", expected_model_display="ADACS Model", deadline_seconds=60.0)
+
+    def test_ready_once_the_requested_model_replaces_the_default(self) -> None:
+        placeholder = self.BANNER + "Build auto · GLM Fast OpenCode"
+        loaded = self.BANNER + "Build auto · ADACS  Model ADACS · high"
+        self._wait(side_effect=[placeholder, placeholder, loaded, loaded])
+
+    def test_a_model_that_never_appears_is_refused(self) -> None:
+        placeholder = self.BANNER + "Build auto · GLM Fast OpenCode"
+        # A clock that moves 5 s per reading runs both readiness loops out.
+        with mock.patch.object(sessions.time, "monotonic", side_effect=itertools.count(0.0, 5.0)):
+            with self.assertRaises(PmError) as ctx:
+                self._wait(return_value=placeholder)
+        self.assertIn("refusing possible silent fallback", str(ctx.exception))
 
 
 if __name__ == "__main__":

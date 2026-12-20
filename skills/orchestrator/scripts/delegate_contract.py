@@ -840,15 +840,30 @@ def compose_delegate_command(
         )
 
     if tool == "opencode":
+        # Effort is the model's `#variant`, so it needs a named model; OpenCode
+        # itself refuses a variant or model it does not offer, at launch.
+        if effort != "default" and model == "default":
+            raise DelegateContractError(
+                [
+                    ContractIssue(
+                        "unsupported-effort",
+                        "effort",
+                        "OpenCode takes effort as the model's #variant, which needs an explicit model",
+                        "Name the exact model, or set effort to 'default'.",
+                    )
+                ]
+            )
         command = ["opencode", "run", prompt]
-        if resume_session_id is not None:
-            command.extend(["--session", resume_session_id])
         if model != "default":
-            command.extend(["-m", model])
-        # OpenCode's reasoning-effort control; the launcher verifies it.
-        if effort != "default":
-            command.extend(["--variant", effort])
-        command.extend(["--agent", "build" if write else "plan", "--auto", "--dir", repo])
+            command.extend(["-m", model if effort == "default" else f"{model}#{effort}"])
+        # `--session` continues the parent, or creates a fresh session under the
+        # id given here: launch-bound, as Claude's and Copilot's are. The
+        # repository is the process's working directory (the launcher sets
+        # it); `--standalone` runs the agent in a private server under this
+        # process instead of the shared background service, so cancellation,
+        # the environment, and any sandbox around the launch reach its tools.
+        session_id = resume_session_id if resume_session_id is not None else f"ses_{uuid.uuid4()}"
+        command.extend(["--session", session_id, "--agent", "build" if write else "plan", "--auto", "--standalone"])
         return command
 
     if tool == "qwen":

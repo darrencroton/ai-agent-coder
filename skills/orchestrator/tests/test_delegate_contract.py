@@ -6,7 +6,6 @@ import io
 import json
 import os
 import signal
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import delegate_contract
 import delegate_jobs
+import delegate_sessions
+from test_delegate_sessions import make_opencode_store
 
 # Captured before setUp stubs it, for the tests that exercise the real preflight.
 REAL_CODEX_PREFLIGHT = delegate_jobs.assert_codex_sandbox_usable
@@ -39,6 +40,10 @@ class DelegateContractTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.repo = self.root / "repo"
         self.repo.mkdir()
+        # OpenCode's session store is a fixture database, never the host's.
+        store = mock.patch.object(delegate_sessions, "opencode_session_db", return_value=self.root / "opencode.db")
+        store.start()
+        self.addCleanup(store.stop)
         (self.repo / "target.py").write_text("print('ok')\n", encoding="utf-8")
         self.artifact_root = self.repo / ".delegate-runs"
         self.run_dir = self.artifact_root / "delegates-test"
@@ -99,8 +104,15 @@ class DelegateContractTests(unittest.TestCase):
         tool: str = "opencode",
         session_id: str | None = "12345678-1234-1234-1234-123456789abc",
         state: str = "completed",
+        stored_prompt: str | None = "own",
     ) -> dict:
+        """`stored_prompt`: the prompt OpenCode stored in the parent's session:
+        "own" (the parent's), another launch's text, or None (none)."""
         manifest = delegate_jobs.ensure_manifest(self.run_dir)
+        prompt = f"prompt of {label}"
+        if tool == "opencode" and session_id and stored_prompt is not None:
+            stored = prompt if stored_prompt == "own" else stored_prompt
+            make_opencode_store(self.root / "opencode.db", session_id, 0, prompt=stored)
         status_file = self.run_dir / f"{label}-status.json"
         outfile = self.run_dir / f"{label}-out.txt"
         errfile = self.run_dir / f"{label}-err.txt"
@@ -122,7 +134,7 @@ class DelegateContractTests(unittest.TestCase):
             "status_file": str(status_file),
             "outfile": str(outfile),
             "errfile": str(errfile),
-            "command": [tool],
+            "command": ["opencode", "run", prompt] if tool == "opencode" else [tool],
             "started_at": "2026-07-23T00:00:00Z",
             "cwd": str(self.repo),
         }
@@ -170,7 +182,8 @@ class DelegateContractTests(unittest.TestCase):
         contract = delegate_contract.validate_contract(self.policy, request, self.run_dir)
         self.assertIsNone(contract["parent_label"])
         command = delegate_contract.compose_delegate_command(contract, "prompt")
-        self.assertNotIn("--session", command)
+        # A first launch: OpenCode's `--session` names a fresh id, not a parent's.
+        self.assertRegex(command[command.index("--session") + 1], r"^ses_[0-9a-f-]{36}$")
 
     def test_read_write_request_requires_nonempty_authorized_surface(self):
         policy = dict(self.policy, required_access=["read-only", "read-write"])
@@ -391,9 +404,10 @@ class DelegateContractTests(unittest.TestCase):
             "opencode": [
                 "opencode", "run", "prompt",
                 "-m", "provider/model",
+                "--session", f"ses_{session_id}",
                 "--agent", "plan",
                 "--auto",
-                "--dir", repo,
+                "--standalone",
             ],
             "qwen": [
                 "qwen", "--prompt", "prompt",
@@ -403,16 +417,18 @@ class DelegateContractTests(unittest.TestCase):
                 "--output-format", "text",
             ],
         }
-        # Only the settable-id harnesses generate one; the others must not
-        # carry --session-id at all.
-        generates_session_id = {"claude", "copilot"}
+        # Only the settable-id harnesses generate one (OpenCode's flag is
+        # `--session`); the others must not carry a session flag at all.
+        generates_session_id = {"claude", "copilot", "opencode"}
 
         for tool, expected in expected_commands.items():
             with self.subTest(tool=tool):
                 with mock.patch.object(delegate_contract.uuid, "uuid4", return_value=session_id):
                     command = delegate_contract.compose_delegate_command(self.validate(tool=tool), "prompt")
                 self.assertEqual(command, expected)
-                self.assertEqual("--session-id" in command, tool in generates_session_id)
+                self.assertEqual(
+                    "--session-id" in command or "--session" in command, tool in generates_session_id
+                )
                 for write_marker in ("acceptEdits", "workspace-write", "build"):
                     self.assertNotIn(write_marker, command)
 
@@ -428,7 +444,7 @@ class DelegateContractTests(unittest.TestCase):
             "claude": ["claude", "-p", "prompt"],
             "codex": ["codex", "exec", "resume", session_id, "prompt"],
             "copilot": ["copilot"],
-            "opencode": ["opencode", "run", "prompt", "--session", session_id],
+            "opencode": ["opencode", "run", "prompt"],
             "qwen": ["qwen", "--prompt", "prompt", "--resume", session_id],
         }
         for tool, expected_prefix in expected_prefixes.items():
@@ -446,6 +462,8 @@ class DelegateContractTests(unittest.TestCase):
                     self.assertEqual(command[command.index("--resume") + 1], session_id)
                 if tool == "copilot":
                     self.assertIn(f"--resume={session_id}", command)
+                if tool == "opencode":
+                    self.assertEqual(command[command.index("--session") + 1], session_id)
 
     def test_codex_resume_command_uses_only_flags_the_resume_subcommand_accepts(self):
         """`codex exec resume` has its own, smaller flag set than `codex exec`: it
@@ -577,61 +595,23 @@ class DelegateContractTests(unittest.TestCase):
                     command = delegate_contract.compose_delegate_command(contract, "prompt", resume_session_id=resume)
                     self.assertEqual(command[command.index("--approval-mode") + 1], "yolo")
 
-    def test_opencode_nondefault_effort_becomes_variant(self):
+    def test_opencode_nondefault_effort_becomes_the_model_variant(self):
+        """OpenCode v2 takes effort only as `-m provider/model#variant`, and
+        refuses a variant the model does not offer itself, so no inventory
+        check precedes the launch."""
         policy = dict(self.policy, required_effort="high")
         request = dict(self.request, effort="high")
         contract = delegate_contract.validate_contract(policy, request, self.run_dir)
         command = delegate_contract.compose_delegate_command(contract, "prompt")
-        self.assertIn("--variant", command)
-        self.assertEqual(command[command.index("--variant") + 1], "high")
+        self.assertEqual(command[command.index("-m") + 1], f"{contract['model']}#high")
 
-    def _opencode_effort_contract(self, effort="high", model="provider/model"):
-        policy = dict(self.policy, required_effort=effort, required_model=model)
-        request = dict(self.request, effort=effort, model=model)
-        return delegate_contract.validate_contract(policy, request, self.run_dir)
-
-    def _inventory(self, returncode, stdout=""):
-        return mock.Mock(returncode=returncode, stdout=stdout, stderr="")
-
-    def test_launch_refuses_unsupported_variant_before_starting_delegate(self):
-        """The launch-layer wiring, not just the validator: OpenCode runs an
-        unknown --variant silently at the model's default effort, so a delegate
-        must never start with one. Deleting the call in command_launch would
-        leave the validator's own tests green and reopen that hole."""
-        policy = dict(self.policy, required_effort="high", required_model="provider/model")
-        request = dict(self.request, effort="high", model="provider/model")
-        policy_path = self.repo / "delegate-policy.json"
-        request_path = self.repo / "delegate-request.json"
-        policy_path.write_text(json.dumps(policy), encoding="utf-8")
-        request_path.write_text(json.dumps(request), encoding="utf-8")
-        args = mock.Mock(run_dir=str(self.run_dir), policy=str(policy_path), request=str(request_path))
-        stdout = 'provider/model\n{"name": "M", "variants": {"max": {}}}\n'
-
-        with mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}), mock.patch.object(
-            delegate_jobs.subprocess, "run", return_value=self._inventory(0, stdout)
-        ), mock.patch.object(delegate_jobs, "start_tracked_delegate") as start, contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(delegate_jobs.command_launch(args), 2)
-        start.assert_not_called()
-        feedback = json.loads((self.run_dir / f"{request['label']}-request-feedback.json").read_text())
-        self.assertIn("unsupported-effort", {issue["code"] for issue in feedback["issues"]})
-
-    def test_opencode_variant_absent_from_model_fails_closed(self):
-        stdout = 'provider/model\n{"name": "M", "variants": {"max": {}}}\n'
-        with mock.patch.object(delegate_jobs.subprocess, "run", return_value=self._inventory(0, stdout)):
-            with self.assertRaises(delegate_contract.DelegateContractError) as raised:
-                delegate_jobs.assert_opencode_variant_supported(self._opencode_effort_contract())
+    def test_opencode_effort_without_a_model_fails_closed(self):
+        policy = dict(self.policy, required_effort="high", required_model="default")
+        request = dict(self.request, effort="high", model="default")
+        contract = delegate_contract.validate_contract(policy, request, self.run_dir)
+        with self.assertRaises(delegate_contract.DelegateContractError) as raised:
+            delegate_contract.compose_delegate_command(contract, "prompt")
         self.assertEqual(raised.exception.issues[0].code, "unsupported-effort")
-
-    def test_opencode_unreadable_inventory_fails_closed(self):
-        with mock.patch.object(delegate_jobs.subprocess, "run", return_value=self._inventory(1, "")):
-            with self.assertRaises(delegate_contract.DelegateContractError) as raised:
-                delegate_jobs.assert_opencode_variant_supported(self._opencode_effort_contract())
-        self.assertEqual(raised.exception.issues[0].code, "unverifiable-effort")
-
-    def test_opencode_default_effort_skips_the_inventory_query(self):
-        with mock.patch.object(delegate_jobs.subprocess, "run") as run:
-            delegate_jobs.assert_opencode_variant_supported(self.validate(tool="opencode"))
-        run.assert_not_called()
 
     def test_qwen_nondefault_effort_fails_closed(self):
         policy = dict(self.policy, required_tools=["qwen"], required_effort="high")
@@ -759,7 +739,8 @@ class DelegateContractTests(unittest.TestCase):
             self.assertEqual(delegate_jobs.command_launch(args), 0)
 
         command = start.call_args.args[2]
-        self.assertEqual(command[:5], ["opencode", "run", mock.ANY, "--session", parent["session_id"]])
+        self.assertEqual(command[:2], ["opencode", "run"])
+        self.assertEqual(command[command.index("--session") + 1], parent["session_id"])
         continuation = start.call_args.kwargs["continuation"]
         self.assertEqual(continuation["parent_label"], parent["label"])
         self.assertEqual(continuation["parent_session_id"], parent["session_id"])
@@ -941,13 +922,20 @@ class DelegateContractTests(unittest.TestCase):
         self.assertTrue({"authorized_surface", "non_goals"}.issubset(fields))
 
     def test_continuation_parent_identity_gate_rejects_invalid_parents(self):
+        # The prompt OpenCode stored in the parent's session. Its id is
+        # reserved at launch, so a parent cancelled before its own prompt was
+        # stored has nothing of its own to continue: no prompt at all, or only
+        # another launch's in the same session.
+        own, never, other = "own", None, "another launch's prompt"
         cases = (
-            ("01-opencode-running", "opencode", "session-running", "running", "continuation-parent-not-terminal"),
-            ("02-qwen-review", "qwen", "session-qwen", "completed", "continuation-tool-mismatch"),
-            ("03-opencode-idless", "opencode", None, "completed", "continuation-session-unavailable"),
+            ("01-opencode-running", "opencode", "session-running", "running", own, "continuation-parent-not-terminal"),
+            ("02-qwen-review", "qwen", "session-qwen", "completed", own, "continuation-tool-mismatch"),
+            ("03-opencode-idless", "opencode", None, "completed", own, "continuation-session-unavailable"),
+            ("04-opencode-unstored", "opencode", "ses_unstored", "cancelled", never, "continuation-session-unavailable"),
+            ("05-opencode-other", "opencode", "ses_other", "cancelled", other, "continuation-session-unavailable"),
         )
-        for label, tool, session_id, state, expected_code in cases:
-            with self.subTest(expected_code=expected_code):
+        for label, tool, session_id, state, stored_prompt, expected_code in cases:
+            with self.subTest(label=label):
                 if state == "running":
                     manifest = delegate_jobs.ensure_manifest(self.run_dir)
                     entry = {
@@ -970,6 +958,7 @@ class DelegateContractTests(unittest.TestCase):
                         tool=tool,
                         session_id=session_id,
                         state=state,
+                        stored_prompt=stored_prompt,
                     )
                 request = dict(
                     self.request,
@@ -1394,37 +1383,10 @@ class DelegateContractTests(unittest.TestCase):
     def test_command_activity_reads_opencode_store_with_captured_session_id(self):
         manifest = delegate_jobs.ensure_manifest(self.run_dir)
         database = self.root / "opencode.db"
-        connection = sqlite3.connect(database)
-        connection.executescript(
-            """
-            CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER NOT NULL);
-            CREATE TABLE message (
-                id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                time_updated INTEGER NOT NULL,
-                data TEXT NOT NULL
-            );
-            CREATE TABLE part (
-                id TEXT PRIMARY KEY,
-                message_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                time_updated INTEGER NOT NULL,
-                data TEXT NOT NULL
-            );
-            """
-        )
         updated_ms = int(delegate_jobs.time.time() * 1000)
-        connection.execute("INSERT INTO session VALUES (?, ?)", ("ses_owned", updated_ms))
-        connection.execute(
-            "INSERT INTO message VALUES (?, ?, ?, ?)",
-            ("msg_1", "ses_owned", updated_ms, json.dumps({"role": "assistant"})),
+        make_opencode_store(
+            database, "ses_owned", updated_ms, [("msg_1", "assistant", updated_ms, "text", json.dumps({"type": "text"}))]
         )
-        connection.execute(
-            "INSERT INTO part VALUES (?, ?, ?, ?, ?)",
-            ("part_1", "msg_1", "ses_owned", updated_ms, json.dumps({"type": "text"})),
-        )
-        connection.commit()
-        connection.close()
         label = "01-opencode-activity"
         entry = {
             "label": label,
@@ -1708,6 +1670,8 @@ class DelegateContractTests(unittest.TestCase):
             out_text="Investigating the repository...\n",
         )
         entry["session_id"] = "12345678-1234-1234-1234-123456789abc"
+        entry["command"] = ["opencode", "run", "the parent's prompt"]
+        make_opencode_store(self.root / "opencode.db", entry["session_id"], 0, prompt="the parent's prompt")
         manifest = delegate_jobs.ensure_manifest(self.run_dir)
         manifest["delegates"][entry["label"]] = entry
         delegate_jobs.save_manifest(self.run_dir, manifest)

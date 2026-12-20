@@ -325,8 +325,7 @@ class TestComposeReviewerCommand(unittest.TestCase):
     def test_opencode_with_model_no_effort(self) -> None:
         command = review_mod.compose_reviewer_command("opencode", "PROMPT", model="my-model", repo=Path("/repo"))
         self.assertEqual(
-            command,
-            ["opencode", "run", "PROMPT", "-m", "my-model", "--agent", "plan", "--auto", "--dir", "/repo"],
+            command, ["opencode", "run", "PROMPT", "-m", "my-model", "--agent", "plan", "--auto", "--standalone"]
         )
 
     def test_opencode_effort_becomes_variant(self) -> None:
@@ -335,20 +334,7 @@ class TestComposeReviewerCommand(unittest.TestCase):
         )
         self.assertEqual(
             command,
-            [
-                "opencode",
-                "run",
-                "PROMPT",
-                "-m",
-                "my-model",
-                "--variant",
-                "high",
-                "--agent",
-                "plan",
-                "--auto",
-                "--dir",
-                "/repo",
-            ],
+            ["opencode", "run", "PROMPT", "-m", "my-model#high", "--agent", "plan", "--auto", "--standalone"],
         )
 
     def test_qwen_with_model_no_effort(self) -> None:
@@ -728,9 +714,8 @@ class ReviewCommandTestCase(PmTestCase):
 
 class TestReviewEndToEnd(ReviewCommandTestCase):
     def test_unsupported_opencode_variant_refused_before_launching(self) -> None:
-        """The launch-path wiring, not just the validator: opencode runs an
-        unknown --variant silently at the model's default effort, so `review`
-        must refuse before spawning. Deleting the call in run_review would
+        """The launch-path wiring, not just the validator: an unsupported
+        opencode variant is refused before spawning, not as a failed review. Deleting the call in run_review would
         leave profiles' own tests green and reopen that hole."""
         token, before_head, run_dir = self._init_and_advance()
         state = state_mod.load_state(run_dir, token)
@@ -972,7 +957,7 @@ class TestReviewEndToEnd(ReviewCommandTestCase):
                 ["review", "--slice", "Slice 1", "--skill", "code-review", "--token", token]
             )
         self.assertEqual(code, 0, err)
-        # No --variant on the wire: nothing to verify or downgrade.
+        # No #variant on the wire: nothing to verify or downgrade.
         self.assertIsNone(compose.call_args.kwargs["effort"])
 
         review_record = state_mod.load_state(run_dir, token)["slices"][0]["reviews"][0]

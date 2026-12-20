@@ -17,6 +17,44 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import delegate_sessions
 
 
+def make_opencode_store(
+    path: Path, session_id: str, updated_ms: int, parts=(), *, prompt: str = "prompt"
+) -> None:
+    """Add one stored session, with its user prompt, to an OpenCode v2 session
+    store reduced to the columns the helper reads. Each part is (message_id,
+    role, time_updated, part_type, data); a message's `type` is its role."""
+    connection = sqlite3.connect(path)
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS session_v2 (id TEXT PRIMARY KEY, time_updated INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS session_message (
+            id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE TABLE IF NOT EXISTS session_part (
+            message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+            type TEXT NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+            PRIMARY KEY (message_id, ordinal)
+        );
+        """
+    )
+    connection.execute("INSERT OR IGNORE INTO session_v2 VALUES (?, ?)", (session_id, updated_ms))
+    connection.execute(
+        "INSERT OR IGNORE INTO session_message VALUES (?, ?, ?, ?)",
+        (f"{session_id}:{prompt}", session_id, "user", json.dumps({"text": prompt})),
+    )
+    for ordinal, (message_id, role, time_updated, part_type, data) in enumerate(parts):
+        connection.execute(
+            "INSERT OR IGNORE INTO session_message (id, session_id, type) VALUES (?, ?, ?)",
+            (message_id, session_id, role),
+        )
+        connection.execute(
+            "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?)",
+            (message_id, session_id, ordinal, part_type, time_updated, data),
+        )
+    connection.commit()
+    connection.close()
+
+
 class DelegateSessionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -120,43 +158,13 @@ class DelegateSessionTests(unittest.TestCase):
             ],
         )
         database = self.root / "opencode.db"
-        connection = sqlite3.connect(database)
-        connection.executescript(
-            """
-            CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER NOT NULL);
-            CREATE TABLE message (
-                id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                time_updated INTEGER NOT NULL,
-                data TEXT NOT NULL
-            );
-            CREATE TABLE part (
-                id TEXT PRIMARY KEY,
-                message_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                time_updated INTEGER NOT NULL,
-                data TEXT NOT NULL
-            );
-            """
-        )
         updated_ms = int(time.time() * 1000)
-        connection.execute("INSERT INTO session VALUES (?, ?)", ("ses_owned", updated_ms - 10_000))
-        connection.execute(
-            "INSERT INTO message VALUES (?, ?, ?, ?)",
-            ("msg_1", "ses_owned", updated_ms, json.dumps({"role": "assistant"})),
+        make_opencode_store(
+            database,
+            "ses_owned",
+            updated_ms - 10_000,
+            [("msg_1", "assistant", updated_ms, "tool", json.dumps({"type": "tool", "name": "read"}))],
         )
-        connection.execute(
-            "INSERT INTO part VALUES (?, ?, ?, ?, ?)",
-            (
-                "part_1",
-                "msg_1",
-                "ses_owned",
-                updated_ms,
-                json.dumps({"type": "tool", "tool": "read"}),
-            ),
-        )
-        connection.commit()
-        connection.close()
 
         copilot = delegate_sessions.session_activity("copilot", copilot_path)
         opencode = delegate_sessions.session_activity("opencode", database, session_id="ses_owned")
@@ -171,21 +179,24 @@ class DelegateSessionTests(unittest.TestCase):
         self.assertEqual(opencode["activity_source"], "session_store")
         self.assertLessEqual(opencode["last_activity_age_s"], 1)
         self.assertEqual(opencode["last_assistant_type"], "assistant.tool")
+        self.assertEqual(opencode["last_assistant_detail"], "read")
         self.assertEqual(qwen["last_assistant_type"], "assistant.function_call")
 
+        # Undecodable part data costs only the tool-name detail: role and
+        # kind come from typed columns.
         connection = sqlite3.connect(database)
         connection.execute(
-            "INSERT INTO message VALUES (?, ?, ?, ?)",
-            ("msg_bad", "ses_owned", updated_ms + 1, "null"),
+            "INSERT INTO session_message (id, session_id, type) VALUES (?, ?, ?)", ("msg_bad", "ses_owned", "assistant")
         )
         connection.execute(
-            "INSERT INTO part VALUES (?, ?, ?, ?, ?)",
-            ("part_bad", "msg_bad", "ses_owned", updated_ms + 1, "123"),
+            "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?)",
+            ("msg_bad", "ses_owned", 0, "tool", updated_ms + 1, "{not-json"),
         )
         connection.commit()
         connection.close()
         malformed_safe = delegate_sessions.session_activity("opencode", database, session_id="ses_owned")
         self.assertEqual(malformed_safe["last_assistant_type"], "assistant.tool")
+        self.assertNotIn("last_assistant_detail", malformed_safe)
 
     def test_unknown_tool_has_no_session_fallback(self):
         path = self.write_rows("unknown.jsonl", [])
@@ -323,140 +334,18 @@ class DelegateSessionTests(unittest.TestCase):
         with mock.patch.object(delegate_sessions, "codex_session_root", return_value=self.root):
             self.assertEqual(delegate_sessions.resolve_launch_session(entry), (None, None))
 
-    def test_opencode_session_id_requires_prompt_cwd_and_start_time_match(self):
+    def test_opencode_session_is_launch_bound_by_its_session_flag(self):
+        """A first launch names its own session (`--session ses_…`), so the id
+        is known without correlation and the store path is bound only once the
+        store holds that session's prompt."""
         database = self.root / "opencode.db"
-        repo = self.root / "repo"
-        repo.mkdir()
-        repo = repo.resolve()
-        connection = sqlite3.connect(database)
-        connection.executescript(
-            """
-            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT NOT NULL, time_created INTEGER NOT NULL);
-            CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);
-            """
-        )
-        started_epoch = time.time() - 1
-        started_ms = int(started_epoch * 1000)
-        connection.executemany(
-            "INSERT INTO session (id, directory, time_created) VALUES (?, ?, ?)",
-            [
-                ("ses_owned", str(repo), started_ms + 1000),
-                ("ses_unrelated", str(repo), started_ms + 20000),
-            ],
-        )
-        connection.executemany(
-            "INSERT INTO part (id, session_id, time_created, data) VALUES (?, ?, ?, ?)",
-            [
-                ("part_owned", "ses_owned", started_ms + 1001, json.dumps({"type": "text", "text": "owned prompt"})),
-                ("part_other", "ses_unrelated", started_ms + 20001, json.dumps({"type": "text", "text": "owned prompt"})),
-            ],
-        )
-        connection.commit()
-        connection.close()
-        entry = {
-            "tool": "opencode",
-            "command": ["opencode", "run", "owned prompt", "--dir", str(repo)],
-            "cwd": str(repo),
-            "started_at": datetime.fromtimestamp(started_epoch, timezone.utc).isoformat(),
-        }
-
-        with mock.patch.object(delegate_sessions, "opencode_session_db", return_value=database):
-            session_id, session_path = delegate_sessions.resolve_launch_session(entry)
-
-        self.assertEqual(session_id, "ses_owned")
-        self.assertIsNone(session_path)
-
-    def test_opencode_session_path_requires_captured_id_in_store(self):
-        database = self.root / "opencode.db"
-        connection = sqlite3.connect(database)
-        connection.execute("CREATE TABLE session (id TEXT PRIMARY KEY)")
-        connection.execute("INSERT INTO session VALUES (?)", ("ses_owned",))
-        connection.commit()
-        connection.close()
-
-        with mock.patch.object(delegate_sessions, "opencode_session_db", return_value=database):
-            self.assertEqual(
-                delegate_sessions.resolve_session_path({"tool": "opencode", "session_id": "ses_owned"}),
-                database,
-            )
-            self.assertIsNone(
-                delegate_sessions.resolve_session_path({"tool": "opencode", "session_id": "ses_unrelated"})
-            )
-
-    def test_opencode_malformed_part_does_not_hide_matching_session(self):
-        database = self.root / "opencode.db"
-        repo = (self.root / "repo").resolve()
-        repo.mkdir()
-        connection = sqlite3.connect(database)
-        connection.executescript(
-            """
-            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT NOT NULL, time_created INTEGER NOT NULL);
-            CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);
-            """
-        )
-        started_epoch = time.time() - 1
-        started_ms = int(started_epoch * 1000)
-        connection.execute(
-            "INSERT INTO session (id, directory, time_created) VALUES (?, ?, ?)",
-            ("ses_owned", str(repo), started_ms + 1000),
-        )
-        connection.executemany(
-            "INSERT INTO part (id, session_id, time_created, data) VALUES (?, ?, ?, ?)",
-            [
-                ("part_bad", "ses_owned", started_ms + 1001, "{not-json"),
-                ("part_owned", "ses_owned", started_ms + 1002, json.dumps({"type": "text", "text": "owned prompt"})),
-            ],
-        )
-        connection.commit()
-        connection.close()
-        entry = {
-            "tool": "opencode",
-            "command": ["opencode", "run", "owned prompt", "--dir", str(repo)],
-            "cwd": str(repo),
-            "started_at": datetime.fromtimestamp(started_epoch, timezone.utc).isoformat(),
-        }
-
+        entry = {"tool": "opencode", "command": ["opencode", "run", "prompt", "--session", "ses_owned"]}
         with mock.patch.object(delegate_sessions, "opencode_session_db", return_value=database):
             self.assertEqual(delegate_sessions.resolve_launch_session(entry), ("ses_owned", None))
-
-    def test_opencode_ambiguous_identical_sessions_are_null(self):
-        database = self.root / "opencode.db"
-        repo = (self.root / "repo").resolve()
-        repo.mkdir()
-        connection = sqlite3.connect(database)
-        connection.executescript(
-            """
-            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT NOT NULL, time_created INTEGER NOT NULL);
-            CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);
-            """
-        )
-        started_epoch = time.time() - 1
-        started_ms = int(started_epoch * 1000)
-        for index, session_id in enumerate(("ses_one", "ses_two"), start=1):
-            connection.execute(
-                "INSERT INTO session (id, directory, time_created) VALUES (?, ?, ?)",
-                (session_id, str(repo), started_ms + index),
-            )
-            connection.execute(
-                "INSERT INTO part (id, session_id, time_created, data) VALUES (?, ?, ?, ?)",
-                (
-                    f"part_{index}",
-                    session_id,
-                    started_ms + index,
-                    json.dumps({"type": "text", "text": "same prompt"}),
-                ),
-            )
-        connection.commit()
-        connection.close()
-        entry = {
-            "tool": "opencode",
-            "command": ["opencode", "run", "same prompt", "--dir", str(repo)],
-            "cwd": str(repo),
-            "started_at": datetime.fromtimestamp(started_epoch, timezone.utc).isoformat(),
-        }
-
-        with mock.patch.object(delegate_sessions, "opencode_session_db", return_value=database):
-            self.assertEqual(delegate_sessions.resolve_launch_session(entry), (None, None))
+            make_opencode_store(database, "ses_other", 0)
+            self.assertEqual(delegate_sessions.resolve_launch_session(entry), ("ses_owned", None))
+            make_opencode_store(database, "ses_owned", 0)
+            self.assertEqual(delegate_sessions.resolve_launch_session(entry), ("ses_owned", database))
 
     def test_qwen_resolution_rejects_newer_unrelated_session(self):
         repo = self.root / "repo"

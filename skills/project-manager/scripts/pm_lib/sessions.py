@@ -260,6 +260,10 @@ SEAT_ENV_DROPPED = (
     "CLAUDE_CODE_SESSION_ATTENDED",
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
+    # The inline configuration that pins an OpenCode seat's model: scoped to
+    # that seat, whose own command sets it again after the unset, never
+    # inherited by the seats and reviewers an OpenCode child PM launches.
+    "OPENCODE_CONFIG_CONTENT",
 )
 
 
@@ -739,12 +743,15 @@ def _wait_banner_ready(session: str, executable: str, is_ready: Callable[[str], 
     _wait_stable_pane_ready(session, executable, time.monotonic() + 10.0)
 
 
+def _shows_model(capture: str, expected_model_display: str | None) -> bool:
+    """Whitespace-normalized, case-insensitive containment of the display name."""
+    expected = re.sub(r"\s+", " ", expected_model_display or "").strip().lower()
+    return not expected or expected in re.sub(r"\s+", " ", capture).lower()
+
+
 def _verify_opencode_model_display(session: str, expected_model_display: str) -> None:
     """Fail closed when OpenCode's resolved TUI model differs from inventory metadata."""
-    capture = pane_text(session)
-    expected = re.sub(r"\s+", " ", expected_model_display or "").strip().lower()
-    observed = re.sub(r"\s+", " ", capture).lower()
-    if expected and expected not in observed:
+    if not _shows_model(pane_text(session), expected_model_display):
         raise PmError(
             "opencode did not display the requested model identity before prompt injection: "
             f"expected {expected_model_display!r}; refusing possible silent fallback"
@@ -761,10 +768,11 @@ def wait_until_ready(
     """Dispatch readiness detection on the harness executable's basename.
 
     codex: banner "OpenAI Codex" + "›", with stable-pane fallback.
-    opencode: banner "Ask anything", with stable-pane fallback, then (when
-    `expected_model_display` is given) a whitespace-normalized
-    case-insensitive containment check of the display name in the pane —
-    PmError on absence ("refusing possible silent fallback").
+    opencode: banner "Ask anything" and, when `expected_model_display` is
+    given, that display name (whitespace-normalized, case-insensitive) — the
+    TUI shows a default model until the requested one's provider has loaded,
+    so both are waited for — with stable-pane fallback, then a final check of
+    the display name: PmError on absence ("refusing possible silent fallback").
     claude/copilot/anything else: stable-pane heuristic only.
     Every readiness poll checks the trust-prompt markers and fails closed on
     them; a session that exits during the wait raises PmError.
@@ -776,7 +784,12 @@ def wait_until_ready(
             session, "codex", lambda capture: "OpenAI Codex" in capture and "›" in capture, banner_deadline
         )
     elif executable == "opencode":
-        _wait_banner_ready(session, "opencode", lambda capture: "Ask anything" in capture, banner_deadline)
+        _wait_banner_ready(
+            session,
+            "opencode",
+            lambda capture: "Ask anything" in capture and _shows_model(capture, expected_model_display),
+            banner_deadline,
+        )
         if expected_model_display:
             _verify_opencode_model_display(session, expected_model_display)
     else:

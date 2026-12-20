@@ -391,7 +391,7 @@ def init_run(
         )
 
     if harness_command:
-        candidate_executable = shlex.split(harness_command)[0] if harness_command.strip() else ""
+        candidate_executable = profiles.command_executable(shlex.split(harness_command))
     else:
         candidate_executable = profiles.HARNESS_PROFILES[harness]["base_command"][0]
     if not candidate_executable or not _executable_exists(candidate_executable):
@@ -1166,7 +1166,7 @@ def start_slice(
         # Through the server, never a bare new-session: with no server
         # answering it fails instead of starting an unsandboxed one.
         sessions.start_session_via_server(run_socket, session_name, repo, command, env)
-    launch_executable = shlex.split(command)[0] if command.strip() else ""
+    launch_executable = profiles.command_executable(shlex.split(command))
     # The session is live from here but is not recorded in `current_slice`
     # until `save_state` succeeds, so anything that raises anywhere in between
     # would otherwise strand a running Developer session that no state names —

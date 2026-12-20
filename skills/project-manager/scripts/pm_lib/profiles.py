@@ -13,12 +13,19 @@ the table.
 from __future__ import annotations
 
 import json
+import os
+import re
+import secrets
 import shlex
 import subprocess
+import tempfile
+import time
 import uuid
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from . import PmError
+from .sessions import seat_environ
 
 SUPPORTED_HARNESSES: tuple[str, ...] = ("codex", "claude", "copilot", "opencode", "qwen")
 
@@ -54,13 +61,25 @@ HARNESS_PROFILES: dict[str, dict[str, Any]] = {
         "effort_flag": "--effort",
     },
     "opencode": {
-        "base_command": ["opencode", "--auto"],
-        "model_flag": "-m",
-        # No effort_flag and no effort_config_key: the interactive TUI this
-        # profile launches has no reasoning-effort flag, so an effort request
-        # fails closed at compose time (see _append_effort below) instead of
-        # launching a broken command.
-        "model_inventory_command": ["opencode", "models", "{provider}", "--verbose"],
+        # `--standalone` runs the agent in a private server under this process,
+        # not in the shared background service, so the seat's environment and
+        # sandbox reach its tools and its inline configuration is read.
+        "base_command": ["opencode", "--standalone", "--auto"],
+        # The TUI has no model flag: the model, with effort as its `#variant`,
+        # is inline configuration in this variable (see compose_command).
+        "model_env": "OPENCODE_CONFIG_CONTENT",
+        # The inventory for this directory, from a private server (see
+        # _opencode_inventory_server), which loads providers asynchronously,
+        # so query_model_identity polls it.
+        "model_inventory_command": [
+            "opencode",
+            "api",
+            "--server",
+            "{server}",
+            "model.list",
+            "--param",
+            "location[directory]={directory}",
+        ],
     },
     "qwen": {
         # Bare qwen defaults to classifier-gated Auto mode, which blocks on a
@@ -119,14 +138,30 @@ def compose_command(
     ``sandboxed`` appends the profile's ``sandboxed_args``, last, when the
     seat will run inside an `srt` sandbox; a profile without them is
     unchanged.
+
+    A profile with a ``model_env`` (opencode) takes the model, and effort as
+    its ``#variant``, as inline JSON configuration in that variable, which the
+    command sets with a leading shell assignment; ``command_executable``
+    finds the program past it.
     """
     profile = HARNESS_PROFILES.get(harness)
     if profile is None:
         raise _unknown_harness_error(harness)
 
     command = list(profile["base_command"])
-    _append_model(command, profile, model)
-    _append_effort(command, profile, effort, harness)
+    env_prefix = ""
+    if profile.get("model_env"):
+        if effort and not model:
+            raise PmError(
+                f"harness {harness!r} takes effort as the model's #variant; name the model with --model, "
+                "or omit --effort"
+            )
+        if model:
+            config = json.dumps({"model": f"{model}#{effort}" if effort else model})
+            env_prefix = f"{profile['model_env']}={shlex.quote(config)} "
+    else:
+        _append_model(command, profile, model)
+        _append_effort(command, profile, effort, harness)
 
     if harness == "claude" and session_id:
         command.extend([profile["session_id_flag"], session_id])
@@ -134,7 +169,16 @@ def compose_command(
     if sandboxed:
         command.extend(profile.get("sandboxed_args", ()))
 
-    return shlex.join(command)
+    return env_prefix + shlex.join(command)
+
+
+_ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def command_executable(argv: list[str]) -> str:
+    """The program a shell command line runs: its first word after any
+    leading ``NAME=value`` assignments (as the opencode profile composes)."""
+    return next((word for word in argv if not _ENV_ASSIGNMENT.match(word)), "")
 
 
 def launch_command(
@@ -161,11 +205,67 @@ def launch_command(
     expected_model_display: str | None = None
     if harness == "opencode" and model:
         identity = query_model_identity(harness, model)
-        if identity:
-            expected_model_display = identity["display_name"]
+        expected_model_display = identity["display_name"]
+        if effort:
+            # Refused before the seat starts, not as a session that fails in
+            # the pane after launch.
+            _check_opencode_variant(model, effort, identity["variants"], explicit=True)
     session_id = str(uuid.uuid4()) if harness == "claude" else None
     command = compose_command(harness, model=model, effort=effort, session_id=session_id, sandboxed=sandboxed)
     return command, expected_model_display
+
+
+OPENCODE_INVENTORY_WAIT_SECONDS = 10.0
+OPENCODE_SERVER_START_SECONDS = 15.0
+_SERVER_URL_RE = re.compile(r'"url"\s*:\s*"(http://[^"]+)"')
+
+
+@contextmanager
+def _opencode_inventory_server() -> Iterator[tuple[str, dict[str, str]]]:
+    """A private `opencode serve --stdio` on loopback for one inventory query:
+    yields its URL and the environment that reaches it (with the password set
+    here). It exits when its stdin closes — on exit from this block, or when
+    this process dies however it dies — so it cannot outlive the query.
+
+    Private, not OpenCode's shared background service: a sandboxed PM must not
+    be able to read that service's password (the service runs outside the
+    sandbox), the service keeps whatever configuration it started with, and a
+    service this query started would outlive it. The seat environment keeps
+    the PM run token out of it all the same.
+    """
+    env = {**seat_environ(), "OPENCODE_PASSWORD": secrets.token_urlsafe(24)}
+    # Append mode: the server's writes land at the end whatever this reader seeks.
+    with tempfile.TemporaryFile("a+") as log:
+        try:
+            server = subprocess.Popen(
+                ["opencode", "serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"],
+                stdin=subprocess.PIPE,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=env,
+            )
+        except OSError as exc:  # opencode missing or not executable
+            raise PmError(f"opencode model inventory server could not start: {exc}") from exc
+        try:
+            deadline = time.monotonic() + OPENCODE_SERVER_START_SECONDS
+            while True:
+                log.seek(0)
+                output = log.read()
+                listening = _SERVER_URL_RE.search(output)
+                if listening:
+                    break
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    last = output.strip().splitlines()[-1:] or [f"exit {server.returncode}"]
+                    raise PmError(f"opencode model inventory server did not start: {last[0]}")
+                time.sleep(0.1)
+            yield listening.group(1), env
+        finally:
+            server.stdin.close()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
 
 
 def query_model_identity(harness: str, model: str) -> dict[str, Any] | None:
@@ -173,10 +273,16 @@ def query_model_identity(harness: str, model: str) -> dict[str, Any] | None:
 
     ``None`` means the profile has no queryable inventory contract (codex,
     claude, copilot, qwen). A configured inventory (opencode) is fail-closed: a
-    failed query, a model id absent from the inventory, or unparseable/empty
+    failed query, a model id absent from the inventory, or unparsable/empty
     display-name metadata all raise ``PmError`` rather than letting the
     harness silently select a different model. The returned ``variants`` serve
     the same purpose for reasoning effort (see ``resolve_opencode_variant``).
+
+    The inventory is the one OpenCode serves for the current directory, from
+    a private server (``_opencode_inventory_server``). OpenCode loads a
+    directory's providers asynchronously — a first query can list none, or
+    all but one — so an absent model is re-queried until
+    ``OPENCODE_INVENTORY_WAIT_SECONDS`` pass before it counts as absent.
     """
     profile = HARNESS_PROFILES.get(harness)
     if profile is None:
@@ -185,65 +291,81 @@ def query_model_identity(harness: str, model: str) -> dict[str, Any] | None:
     if not command_template:
         return None
 
-    provider = model.split("/", 1)[0] if "/" in model else model
-    command = [str(part).format(provider=provider) for part in command_template]
-    try:
-        result = subprocess.run(command, check=False, text=True, capture_output=True)
-    except OSError as exc:  # harness missing or not executable
-        raise PmError(f"{harness} model inventory query could not run: {exc}") from exc
-    if result.returncode != 0:
-        detail = (result.stderr or "").strip() or (result.stdout or "").strip() or f"exit {result.returncode}"
-        raise PmError(f"{harness} model inventory query failed: {detail}")
+    provider, _, model_id = model.partition("/")
+    with _opencode_inventory_server() as (server, env):
+        command = [str(part).format(server=server, directory=os.getcwd()) for part in command_template]
+        metadata = _poll_inventory(harness, model, provider, model_id, command, env)
 
-    lines = (result.stdout or "").splitlines()
-    try:
-        model_line = next(index for index, line in enumerate(lines) if line.strip() == model)
-    except StopIteration as exc:
-        raise PmError(
-            f"requested {harness} model {model!r} is not present in the harness model inventory; "
-            "use the exact configured model id"
-        ) from exc
-
-    remainder = "\n".join(lines[model_line + 1 :]).lstrip()
-    try:
-        metadata, _ = json.JSONDecoder().raw_decode(remainder)
-    except (json.JSONDecodeError, TypeError) as exc:
-        raise PmError(f"could not parse {harness} model metadata for {model!r}") from exc
-    if not isinstance(metadata, dict) or not isinstance(metadata.get("name"), str) or not metadata["name"].strip():
+    name = metadata.get("name")
+    if not isinstance(name, str) or not name.strip():
         raise PmError(f"{harness} model metadata has no display name for {model!r}")
-
     variants = metadata.get("variants")
     return {
         "requested": model,
         "resolved_id": model,
-        "display_name": metadata["name"].strip(),
+        "display_name": name.strip(),
         "inventory_command": shlex.join(command),
-        # Reasoning-effort names this model declares, for callers passing
-        # opencode's --variant. Empty tuple means the model declares none.
-        "variants": tuple(sorted(variants)) if isinstance(variants, dict) else (),
+        # Reasoning-effort names this model declares, sent as the model's
+        # `#variant`. Empty tuple means the model declares none.
+        "variants": tuple(sorted(v["id"] for v in variants if isinstance(v, dict) and isinstance(v.get("id"), str)))
+        if isinstance(variants, list)
+        else (),
     }
 
 
-def resolve_opencode_variant(model: str | None, variant: str, *, explicit: bool) -> str | None:
-    """Resolve the opencode `--variant` to send, or fail closed.
+def _poll_inventory(
+    harness: str, model: str, provider: str, model_id: str, command: list[str], env: dict[str, str]
+) -> dict[str, Any]:
+    """Query until `model` is listed or ``OPENCODE_INVENTORY_WAIT_SECONDS`` pass."""
+    deadline = time.monotonic() + OPENCODE_INVENTORY_WAIT_SECONDS
+    while True:
+        try:
+            result = subprocess.run(command, check=False, text=True, capture_output=True, env=env)
+        except OSError as exc:  # harness missing or not executable
+            raise PmError(f"{harness} model inventory query could not run: {exc}") from exc
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip() or (result.stdout or "").strip() or f"exit {result.returncode}"
+            raise PmError(f"{harness} model inventory query failed: {detail}")
+        try:
+            listed = json.loads(result.stdout)["data"]
+            metadata = next(
+                (entry for entry in listed if entry.get("providerID") == provider and entry.get("id") == model_id),
+                None,
+            )
+        except (json.JSONDecodeError, TypeError, KeyError, AttributeError) as exc:
+            raise PmError(f"could not parse {harness} model inventory for {model!r}") from exc
+        if metadata is not None:
+            return metadata
+        if time.monotonic() >= deadline:
+            raise PmError(
+                f"requested {harness} model {model!r} is not present in the harness model inventory; "
+                "use the exact configured model id"
+            )
+        time.sleep(0.5)
 
-    opencode accepts an unknown ``--variant`` silently and runs the model at
-    its default effort, so an unverified variant is a silent effort downgrade —
-    exactly what refusing an unsupported effort was meant to prevent. Verifying
-    it against the inventory is what makes passing effort through honest.
+
+def resolve_opencode_variant(model: str | None, variant: str, *, explicit: bool) -> str | None:
+    """Resolve the opencode `#variant` to send, or fail closed.
+
+    Checked against the inventory before launch, so a bad request is refused
+    before any reviewer starts rather than as a failed review.
 
     A model with no declared variants has exactly one way it runs, so an
-    inherited (non-``explicit``) request resolves to ``None`` — no
-    ``--variant`` sent, caller records "default". An ``explicit`` request
-    against such a model still fails closed: that would be the same silent
-    downgrade this function exists to prevent.
+    inherited (non-``explicit``) request resolves to ``None`` — no variant
+    sent, caller records "default". An ``explicit`` request against such a
+    model fails closed: honouring it is impossible, and dropping it silently
+    would misreport the effort the work ran at.
     """
     if not model:
         raise PmError(
-            "a non-default opencode effort needs an explicit model: the effort is sent as "
-            "--variant, which is per-model and cannot be verified without one"
+            "a non-default opencode effort needs an explicit model: the effort is sent as the "
+            "model's #variant, which is per-model and cannot be verified without one"
         )
     supported = query_model_identity("opencode", model)["variants"]
+    return _check_opencode_variant(model, variant, supported, explicit=explicit)
+
+
+def _check_opencode_variant(model: str, variant: str, supported: tuple[str, ...], *, explicit: bool) -> str | None:
     if not supported:
         if explicit:
             raise PmError(
@@ -256,7 +378,7 @@ def resolve_opencode_variant(model: str | None, variant: str, *, explicit: bool)
         offered = ", ".join(supported)
         raise PmError(
             f"opencode model {model!r} does not offer variant {variant!r} (offers: {offered}); "
-            "it would be accepted silently and run at the model's default effort"
+            "choose an offered variant, or omit --effort"
         )
     return variant
 

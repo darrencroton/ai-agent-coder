@@ -94,8 +94,6 @@ def prompt_from_command(command: list[str]) -> str | None:
     tool = infer_tool_name(command)
     if tool == "codex":
         return codex_prompt_from_command(command)
-    if tool == "opencode" and len(command) >= 3 and command[1] == "run":
-        return command[2]
     values = option_values(command, {"-p", "--print", "--prompt"})
     return values[-1] if values else None
 
@@ -108,8 +106,6 @@ def infer_project_dirs(command: list[str], tool: str) -> list[Path]:
         raw_values.extend(option_values(command, {"-C", "--cd", "--add-dir"}))
     elif tool == "copilot":
         raw_values.extend(option_values(command, {"--add-dir"}))
-    elif tool == "opencode":
-        raw_values.extend(option_values(command, {"--dir"}))
 
     project_dirs: list[Path] = []
     seen: set[str] = set()
@@ -146,7 +142,9 @@ def copilot_session_root() -> Path:
 
 
 def opencode_session_db() -> Path:
-    return Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+    # OpenCode keeps its data under the XDG data directory on macOS and Linux alike.
+    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(data_home) / "opencode" / "opencode.db"
 
 
 def qwen_project_root(project_dir: Path) -> Path:
@@ -176,7 +174,11 @@ def codex_session_id_from_output(path: Path, *, max_bytes: int = 8192) -> str | 
 
 
 def configured_session_id(command: list[str]) -> str | None:
-    values = option_values(command, {"--session-id"})
+    """The session id a launch sets for itself: Claude's and Copilot's
+    ``--session-id``, or OpenCode's ``--session`` (which creates the session
+    under that id when none exists)."""
+    flag = "--session" if infer_tool_name(command) == "opencode" else "--session-id"
+    values = option_values(command, {flag})
     return values[-1] if values and values[-1] else None
 
 
@@ -377,66 +379,12 @@ def resolve_copilot_session_path(entry: dict[str, Any], *, wait_seconds: float =
         time.sleep(0.5)
 
 
-def _opencode_part_matches_prompt(data: str, prompt: str) -> bool:
-    try:
-        payload = json.loads(data)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return False
-    return isinstance(payload, dict) and payload.get("type") == "text" and payload.get("text") == prompt
-
-
-def _opencode_matching_session_ids(entry: dict[str, Any], *, wait_seconds: float) -> list[str]:
-    command = entry.get("command", [])
-    if not isinstance(command, list):
-        return []
-    prompt = prompt_from_command(command)
-    workdirs = infer_project_dirs(command, "opencode")
-    started_at = parse_iso(entry.get("started_at"))
-    database = opencode_session_db()
-    if not prompt or len(workdirs) != 1 or started_at is None or not database.exists():
-        return []
-
-    try:
-        connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
-        try:
-            candidates = connection.execute(
-                "SELECT id FROM session WHERE directory = ? AND time_created BETWEEN ? AND ? "
-                "ORDER BY time_created DESC",
-                (
-                    str(workdirs[0]),
-                    int((started_at - 5) * 1000),
-                    int((started_at + max(wait_seconds, 0.0) + 5) * 1000),
-                ),
-            ).fetchall()
-            matches: list[str] = []
-            for (session_id,) in candidates:
-                part_rows = connection.execute(
-                    "SELECT data FROM part WHERE session_id = ? ORDER BY time_created, id",
-                    (session_id,),
-                ).fetchall()
-                if any(_opencode_part_matches_prompt(data, prompt) for (data,) in part_rows):
-                    matches.append(str(session_id))
-            return matches
-        finally:
-            connection.close()
-    except (OSError, sqlite3.Error, ValueError):
-        return []
-
-
-def resolve_opencode_session_id(entry: dict[str, Any], *, wait_seconds: float = 0.0) -> str | None:
-    deadline = time.time() + max(wait_seconds, 0.0)
-    while True:
-        matches = _opencode_matching_session_ids(entry, wait_seconds=wait_seconds)
-        if len(matches) == 1:
-            return matches[0]
-        if time.time() >= deadline:
-            return None
-        time.sleep(0.5)
-
-
 def resolve_opencode_session_path(entry: dict[str, Any], *, wait_seconds: float = 0.0) -> Path | None:
-    """Return the OpenCode store only when it contains the captured session."""
-    session_id = entry.get("session_id")
+    """Return the OpenCode store only once it holds the launch-bound session's
+    prompt. The id is reserved at launch, before OpenCode stores anything, so
+    the id alone does not show there is a conversation to continue."""
+    command = entry.get("command", [])
+    session_id = entry.get("session_id") or (configured_session_id(command) if isinstance(command, list) else None)
     if not isinstance(session_id, str) or not session_id:
         return None
 
@@ -447,7 +395,10 @@ def resolve_opencode_session_path(entry: dict[str, Any], *, wait_seconds: float 
             try:
                 connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
                 try:
-                    found = connection.execute("SELECT 1 FROM session WHERE id = ?", (session_id,)).fetchone()
+                    found = connection.execute(
+                        "SELECT 1 FROM session_message WHERE session_id = ? AND type = 'user' LIMIT 1",
+                        (session_id,),
+                    ).fetchone()
                 finally:
                     connection.close()
                 if found is not None:
@@ -457,6 +408,31 @@ def resolve_opencode_session_path(entry: dict[str, Any], *, wait_seconds: float 
         if time.time() >= deadline:
             return None
         time.sleep(0.5)
+
+
+def opencode_prompt_stored(session_id: str, prompt: str | None) -> bool:
+    """Whether OpenCode stored `prompt` (a launch's own) as a user message in
+    `session_id`: proof that launch reached the session, which another
+    launch's prompt in the same session is not."""
+    if not prompt:
+        return False
+    try:
+        connection = sqlite3.connect(f"{opencode_session_db().resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            rows = connection.execute(
+                "SELECT data FROM session_message WHERE session_id = ? AND type = 'user'", (session_id,)
+            ).fetchall()
+        finally:
+            connection.close()
+    except (OSError, sqlite3.Error, ValueError):
+        return False
+    for (data,) in rows:
+        try:
+            if json.loads(data).get("text") == prompt:
+                return True
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            continue
+    return False
 
 
 def _qwen_candidate_session(
@@ -670,15 +646,17 @@ def _opencode_session_activity(path: Path, session_id: str) -> dict[str, Any]:
         connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             session_row = connection.execute(
-                "SELECT time_updated FROM session WHERE id = ?",
+                "SELECT time_updated FROM session_v2 WHERE id = ?",
                 (session_id,),
             ).fetchone()
             if session_row is None:
                 return {}
+            # A v2 message's `type` is its role (user, assistant, ...); a
+            # part's `type` column is its kind (text, reasoning, tool).
             part_rows = connection.execute(
-                "SELECT p.time_updated, p.data, m.data "
-                "FROM part AS p LEFT JOIN message AS m ON m.id = p.message_id "
-                "WHERE p.session_id = ? ORDER BY p.time_updated DESC, p.id DESC LIMIT 100",
+                "SELECT p.time_updated, p.type, p.data, m.type "
+                "FROM session_part AS p LEFT JOIN session_message AS m ON m.id = p.message_id "
+                "WHERE p.session_id = ? ORDER BY p.time_updated DESC, p.message_id DESC, p.ordinal DESC LIMIT 100",
                 (session_id,),
             ).fetchall()
         finally:
@@ -705,19 +683,20 @@ def _opencode_session_activity(path: Path, session_id: str) -> dict[str, Any]:
 
     latest_event: tuple[float, str, str | None] | None = None
     latest_assistant: tuple[float, str, str | None] | None = None
-    for raw_timestamp, raw_part, raw_message in part_rows:
+    for raw_timestamp, part_type, raw_part, role in part_rows:
         try:
-            part = json.loads(raw_part)
-            message = json.loads(raw_message) if raw_message else {}
-        except (json.JSONDecodeError, TypeError, ValueError):
+            timestamp = float(raw_timestamp) / 1000
+        except (TypeError, ValueError):
             continue
-        if not isinstance(part, dict) or not isinstance(message, dict):
-            continue
-        timestamp = float(raw_timestamp) / 1000
-        part_type = str(part.get("type", "unknown"))
-        role = message.get("role")
+        part_type = str(part_type or "unknown")
         event_type = f"{role}.{part_type}" if role else f"part.{part_type}"
-        detail = part.get("tool") if part_type == "tool" else None
+        detail = None
+        if part_type == "tool":
+            try:
+                part = json.loads(raw_part)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                part = None
+            detail = part.get("name") if isinstance(part, dict) else None
         if latest_event is None:
             latest_event = (timestamp, event_type, detail)
         if role == "assistant" and latest_assistant is None:
@@ -833,7 +812,7 @@ def resolve_launch_session(entry: dict[str, Any], *, wait_seconds: float = 0.0) 
         return parent_session_id, resolve_session_path(entry, wait_seconds=wait_seconds)
 
     tool = entry.get("tool")
-    if tool in {"claude", "copilot"}:
+    if tool in {"claude", "copilot", "opencode"}:
         session_id = entry.get("session_id") or configured_session_id(command)
         if not isinstance(session_id, str) or not session_id:
             return None, None
@@ -849,9 +828,6 @@ def resolve_launch_session(entry: dict[str, Any], *, wait_seconds: float = 0.0) 
         if session_id is None and session_path is not None:
             session_id = session_id_from_path(session_path)
         return session_id, session_path
-
-    if tool == "opencode":
-        return resolve_opencode_session_id(entry, wait_seconds=wait_seconds), None
 
     if tool == "qwen":
         session_path = resolve_qwen_session_path(entry, wait_seconds=wait_seconds)
