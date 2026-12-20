@@ -33,6 +33,7 @@ class DelegateContractTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop(delegate_contract.CODEX_SANDBOX_ENV, None)
+        os.environ.pop(delegate_contract.OUTER_SANDBOX_ENV, None)
         preflight = mock.patch.object(delegate_jobs, "assert_codex_sandbox_usable")
         preflight.start()
         self.addCleanup(preflight.stop)
@@ -377,44 +378,72 @@ class DelegateContractTests(unittest.TestCase):
         repo = str(self.repo.resolve())
         expected_commands = {
             "claude": [
-                "claude", "-p", "prompt",
-                "--model", "provider/model",
-                "--permission-mode", "plan",
-                "--session-id", session_id,
-                "--output-format", "text",
-                "--add-dir", repo,
+                "claude",
+                "-p",
+                "prompt",
+                "--model",
+                "provider/model",
+                "--permission-mode",
+                "plan",
+                "--session-id",
+                session_id,
+                "--output-format",
+                "text",
+                "--add-dir",
+                repo,
             ],
             "codex": [
-                "codex", "exec", "prompt",
-                "-m", "provider/model",
-                "-c", 'sandbox_mode="read-only"',
-                "-c", 'approval_policy="never"',
+                "codex",
+                "exec",
+                "prompt",
+                "-m",
+                "provider/model",
+                "-c",
+                'sandbox_mode="read-only"',
+                "-c",
+                'approval_policy="never"',
                 "--skip-git-repo-check",
-                "-C", repo,
+                "-C",
+                repo,
             ],
             "copilot": [
                 "copilot",
-                "--model", "provider/model",
-                "-p", "prompt",
-                "--allow-all-tools", "--autopilot",
-                "--session-id", session_id,
+                "--model",
+                "provider/model",
+                "-p",
+                "prompt",
+                "--allow-all-tools",
+                "--autopilot",
+                "--session-id",
+                session_id,
                 "--silent",
-                "--add-dir", repo,
+                "--add-dir",
+                repo,
             ],
             "opencode": [
-                "opencode", "run", "prompt",
-                "-m", "provider/model",
-                "--session", f"ses_{session_id}",
-                "--agent", "plan",
+                "opencode",
+                "run",
+                "prompt",
+                "-m",
+                "provider/model",
+                "--session",
+                f"ses_{session_id}",
+                "--agent",
+                "plan",
                 "--auto",
                 "--standalone",
             ],
             "qwen": [
-                "qwen", "--prompt", "prompt",
-                "--model", "provider/model",
-                "--approval-mode", "yolo",
+                "qwen",
+                "--prompt",
+                "prompt",
+                "--model",
+                "provider/model",
+                "--approval-mode",
+                "yolo",
                 "--sandbox",
-                "--output-format", "text",
+                "--output-format",
+                "text",
             ],
         }
         # Only the settable-id harnesses generate one (OpenCode's flag is
@@ -426,9 +455,7 @@ class DelegateContractTests(unittest.TestCase):
                 with mock.patch.object(delegate_contract.uuid, "uuid4", return_value=session_id):
                     command = delegate_contract.compose_delegate_command(self.validate(tool=tool), "prompt")
                 self.assertEqual(command, expected)
-                self.assertEqual(
-                    "--session-id" in command or "--session" in command, tool in generates_session_id
-                )
+                self.assertEqual("--session-id" in command or "--session" in command, tool in generates_session_id)
                 for write_marker in ("acceptEdits", "workspace-write", "build"):
                     self.assertNotIn(write_marker, command)
 
@@ -517,6 +544,23 @@ class DelegateContractTests(unittest.TestCase):
                     self.assertIn('approval_policy="never"', command)
                     self.assertNotIn("danger-full-access", " ".join(command))
 
+    def test_inside_an_outer_sandbox_codex_runs_without_its_own_whatever_the_host_profile(self):
+        os.environ[delegate_contract.CODEX_SANDBOX_ENV] = "sandbox-network"
+        os.environ[delegate_contract.OUTER_SANDBOX_ENV] = "1"
+        # The marker alone, outside any sandbox (as this test runs), changes nothing.
+        if not delegate_contract.inside_outer_sandbox():
+            self.assertEqual(delegate_contract.codex_sandbox_profile(), "sandbox-network")
+        self.enterContext(mock.patch.object(delegate_contract, "inside_outer_sandbox", return_value=True))
+        for contract in (self.validate(tool="codex"), self.validate_write(tool="codex")):
+            with self.subTest(access=contract["access"]):
+                command = delegate_contract.compose_delegate_command(contract, "prompt")
+                self.assertIn('sandbox_mode="danger-full-access"', command)
+                self.assertIn('approval_policy="never"', command)
+                self.assertNotIn("workspace-write", " ".join(command))
+        with mock.patch.object(delegate_jobs.subprocess, "run") as run:
+            REAL_CODEX_PREFLIGHT(self.validate(tool="codex"))
+        run.assert_not_called()
+
     def test_unknown_codex_sandbox_profile_is_rejected(self):
         os.environ[delegate_contract.CODEX_SANDBOX_ENV] = "yolo"
         with self.assertRaises(delegate_contract.DelegateContractError) as raised:
@@ -537,7 +581,11 @@ class DelegateContractTests(unittest.TestCase):
         namespace_path = subprocess.CompletedProcess([], 1, stdout="", stderr="cannot read /srv/namespace/config.toml")
         unrelated = subprocess.CompletedProcess([], 2, stdout="", stderr="error: invalid value in config.toml")
         codex = self.validate(tool="codex")
-        for label, result in (("sandbox works", ok), ("failure that does not name the sandbox", unrelated), ("path that merely says namespace", namespace_path)):
+        for label, result in (
+            ("sandbox works", ok),
+            ("failure that does not name the sandbox", unrelated),
+            ("path that merely says namespace", namespace_path),
+        ):
             with self.subTest(label), mock.patch.object(delegate_jobs.subprocess, "run", return_value=result):
                 REAL_CODEX_PREFLIGHT(codex)
         with mock.patch.object(delegate_jobs.subprocess, "run", side_effect=OSError("no codex")):
@@ -578,7 +626,9 @@ class DelegateContractTests(unittest.TestCase):
         # both, so the composed command is identical either way.
         for tool in ("copilot", "qwen"):
             with self.subTest(tool=tool):
-                with mock.patch.object(delegate_contract.uuid, "uuid4", return_value="12345678-1234-1234-1234-123456789abc"):
+                with mock.patch.object(
+                    delegate_contract.uuid, "uuid4", return_value="12345678-1234-1234-1234-123456789abc"
+                ):
                     read_only_command = delegate_contract.compose_delegate_command(self.validate(tool=tool), "prompt")
                     write_command = delegate_contract.compose_delegate_command(self.validate_write(tool=tool), "prompt")
                 self.assertEqual(read_only_command, write_command)
@@ -672,11 +722,15 @@ class DelegateContractTests(unittest.TestCase):
         request_path.write_text(json.dumps(self.request), encoding="utf-8")
         delegate_jobs.ensure_manifest(self.run_dir)
         args = mock.Mock(run_dir=str(self.run_dir), policy=str(policy_path), request=str(request_path))
-        with mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}), mock.patch.object(
-            delegate_jobs,
-            "start_tracked_delegate",
-            return_value={"label": self.request["label"], "pid": 123, "run_dir": str(self.run_dir)},
-        ) as start, contextlib.redirect_stdout(io.StringIO()):
+        with (
+            mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}),
+            mock.patch.object(
+                delegate_jobs,
+                "start_tracked_delegate",
+                return_value={"label": self.request["label"], "pid": 123, "run_dir": str(self.run_dir)},
+            ) as start,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
             self.assertEqual(delegate_jobs.command_launch(args), 0)
 
         evidence = start.call_args.kwargs["launch_contract"]
@@ -703,11 +757,15 @@ class DelegateContractTests(unittest.TestCase):
         request_path.write_text(json.dumps(request), encoding="utf-8")
         delegate_jobs.ensure_manifest(self.run_dir)
         args = mock.Mock(run_dir=str(self.run_dir), policy=str(policy_path), request=str(request_path))
-        with mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}), mock.patch.object(
-            delegate_jobs,
-            "start_tracked_delegate",
-            return_value={"label": request["label"], "pid": 123, "run_dir": str(self.run_dir)},
-        ) as start, contextlib.redirect_stdout(io.StringIO()):
+        with (
+            mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}),
+            mock.patch.object(
+                delegate_jobs,
+                "start_tracked_delegate",
+                return_value={"label": request["label"], "pid": 123, "run_dir": str(self.run_dir)},
+            ) as start,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
             self.assertEqual(delegate_jobs.command_launch(args), 0)
 
         evidence = start.call_args.kwargs["launch_contract"]
@@ -731,11 +789,15 @@ class DelegateContractTests(unittest.TestCase):
         request_path.write_text(json.dumps(request), encoding="utf-8")
         args = mock.Mock(run_dir=str(self.run_dir), policy=str(policy_path), request=str(request_path))
 
-        with mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}), mock.patch.object(
-            delegate_jobs,
-            "start_tracked_delegate",
-            return_value={"label": request["label"], "pid": 123, "run_dir": str(self.run_dir)},
-        ) as start, contextlib.redirect_stdout(io.StringIO()):
+        with (
+            mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}),
+            mock.patch.object(
+                delegate_jobs,
+                "start_tracked_delegate",
+                return_value={"label": request["label"], "pid": 123, "run_dir": str(self.run_dir)},
+            ) as start,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
             self.assertEqual(delegate_jobs.command_launch(args), 0)
 
         command = start.call_args.args[2]
@@ -756,11 +818,16 @@ class DelegateContractTests(unittest.TestCase):
         policy_path.write_text(json.dumps(policy), encoding="utf-8")
         request_path.write_text(json.dumps(request), encoding="utf-8")
         args = mock.Mock(run_dir=str(self.run_dir), policy=str(policy_path), request=str(request_path))
-        with mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}), mock.patch.object(
-            delegate_jobs,
-            "start_tracked_delegate",
-            return_value={"label": request["label"], "pid": 123, "run_dir": str(self.run_dir)},
-        ) as start, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with (
+            mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}),
+            mock.patch.object(
+                delegate_jobs,
+                "start_tracked_delegate",
+                return_value={"label": request["label"], "pid": 123, "run_dir": str(self.run_dir)},
+            ) as start,
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             code = delegate_jobs.command_launch(args)
         return code, start
 
@@ -870,9 +937,11 @@ class DelegateContractTests(unittest.TestCase):
         request_path.write_text(json.dumps(request), encoding="utf-8")
         args = mock.Mock(run_dir=str(self.run_dir), policy=str(policy_path), request=str(request_path))
 
-        with mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}), mock.patch.object(
-            delegate_jobs, "start_tracked_delegate"
-        ) as start, contextlib.redirect_stderr(io.StringIO()):
+        with (
+            mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}),
+            mock.patch.object(delegate_jobs, "start_tracked_delegate") as start,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             self.assertEqual(delegate_jobs.command_launch(args), 2)
         start.assert_not_called()
         feedback = json.loads((self.run_dir / f"{request['label']}-request-feedback.json").read_text())
@@ -895,11 +964,15 @@ class DelegateContractTests(unittest.TestCase):
         request_path.write_text(json.dumps(request), encoding="utf-8")
         args = mock.Mock(run_dir=str(self.run_dir), policy=str(policy_path), request=str(request_path))
 
-        with mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}), mock.patch.object(
-            delegate_jobs,
-            "start_tracked_delegate",
-            return_value={"label": request["label"], "pid": 123, "run_dir": str(self.run_dir)},
-        ) as start, contextlib.redirect_stdout(io.StringIO()):
+        with (
+            mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}),
+            mock.patch.object(
+                delegate_jobs,
+                "start_tracked_delegate",
+                return_value={"label": request["label"], "pid": 123, "run_dir": str(self.run_dir)},
+            ) as start,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
             self.assertEqual(delegate_jobs.command_launch(args), 0)
 
         command = start.call_args.args[2]
@@ -931,7 +1004,14 @@ class DelegateContractTests(unittest.TestCase):
             ("01-opencode-running", "opencode", "session-running", "running", own, "continuation-parent-not-terminal"),
             ("02-qwen-review", "qwen", "session-qwen", "completed", own, "continuation-tool-mismatch"),
             ("03-opencode-idless", "opencode", None, "completed", own, "continuation-session-unavailable"),
-            ("04-opencode-unstored", "opencode", "ses_unstored", "cancelled", never, "continuation-session-unavailable"),
+            (
+                "04-opencode-unstored",
+                "opencode",
+                "ses_unstored",
+                "cancelled",
+                never,
+                "continuation-session-unavailable",
+            ),
             ("05-opencode-other", "opencode", "ses_other", "cancelled", other, "continuation-session-unavailable"),
         )
         for label, tool, session_id, state, stored_prompt, expected_code in cases:
@@ -1125,8 +1205,9 @@ class DelegateContractTests(unittest.TestCase):
             "parent_session_path": None,
             "continuation_index": 1,
         }
-        with mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process), mock.patch.object(
-            delegate_jobs, "resolve_launch_session", return_value=(session_id, None)
+        with (
+            mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process),
+            mock.patch.object(delegate_jobs, "resolve_launch_session", return_value=(session_id, None)),
         ):
             delegate_jobs.start_tracked_delegate(
                 self.run_dir,
@@ -1165,8 +1246,9 @@ class DelegateContractTests(unittest.TestCase):
             self.assertEqual(wait_seconds, 5.0)
             return captured_ids[entry["tool"]], self.root / f"{entry['tool']}.jsonl"
 
-        with mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process), mock.patch.object(
-            delegate_jobs, "resolve_launch_session", side_effect=resolved
+        with (
+            mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process),
+            mock.patch.object(delegate_jobs, "resolve_launch_session", side_effect=resolved),
         ):
             for index, (tool, command) in enumerate(commands.items(), start=1):
                 result = delegate_jobs.start_tracked_delegate(
@@ -1188,10 +1270,14 @@ class DelegateContractTests(unittest.TestCase):
         delegate_jobs.ensure_manifest(self.run_dir)
         process = mock.Mock(pid=4242)
         label = "01-qwen-capture"
-        with mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process), mock.patch.object(
-            delegate_jobs, "resolve_launch_session", side_effect=OSError("store unavailable")
-        ), contextlib.redirect_stderr(io.StringIO()) as stderr:
-            result = delegate_jobs.start_tracked_delegate(self.run_dir, label, ["qwen", "--prompt", "prompt"], cwd=self.repo)
+        with (
+            mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process),
+            mock.patch.object(delegate_jobs, "resolve_launch_session", side_effect=OSError("store unavailable")),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            result = delegate_jobs.start_tracked_delegate(
+                self.run_dir, label, ["qwen", "--prompt", "prompt"], cwd=self.repo
+            )
 
         self.assertIsNone(result["session_id"])
         self.assertIn("session capture failed", stderr.getvalue())
@@ -1209,15 +1295,15 @@ class DelegateContractTests(unittest.TestCase):
         process = mock.Mock(pid=4242)
         label = "01-qwen-orphan"
 
-        with mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process), mock.patch.object(
-            delegate_jobs, "save_manifest", side_effect=OSError("disk full")
-        ), mock.patch.object(delegate_jobs, "tracked_wrapper_running", return_value=True), mock.patch.object(
-            delegate_jobs, "signal_tracked_child", return_value=False
-        ), mock.patch.object(delegate_jobs.os, "killpg") as killpg:
+        with (
+            mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process),
+            mock.patch.object(delegate_jobs, "save_manifest", side_effect=OSError("disk full")),
+            mock.patch.object(delegate_jobs, "tracked_wrapper_running", return_value=True),
+            mock.patch.object(delegate_jobs, "signal_tracked_child", return_value=False),
+            mock.patch.object(delegate_jobs.os, "killpg") as killpg,
+        ):
             with self.assertRaisesRegex(OSError, "disk full"):
-                delegate_jobs.start_tracked_delegate(
-                    self.run_dir, label, ["qwen", "--prompt", "prompt"], cwd=self.repo
-                )
+                delegate_jobs.start_tracked_delegate(self.run_dir, label, ["qwen", "--prompt", "prompt"], cwd=self.repo)
 
         killpg.assert_called_once_with(process.pid, signal.SIGTERM)
         self.assertNotIn(label, delegate_jobs.load_manifest(self.run_dir)["delegates"])
@@ -1228,11 +1314,13 @@ class DelegateContractTests(unittest.TestCase):
         delegate_jobs.ensure_manifest(self.run_dir)
         process = mock.Mock(pid=4242)
 
-        with mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process), mock.patch.object(
-            delegate_jobs, "save_manifest", side_effect=OSError("disk full")
-        ), mock.patch.object(delegate_jobs, "tracked_wrapper_running", return_value=True), mock.patch.object(
-            delegate_jobs, "signal_tracked_child", side_effect=PermissionError("denied")
-        ), mock.patch.object(delegate_jobs.os, "killpg", side_effect=PermissionError("denied")):
+        with (
+            mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process),
+            mock.patch.object(delegate_jobs, "save_manifest", side_effect=OSError("disk full")),
+            mock.patch.object(delegate_jobs, "tracked_wrapper_running", return_value=True),
+            mock.patch.object(delegate_jobs, "signal_tracked_child", side_effect=PermissionError("denied")),
+            mock.patch.object(delegate_jobs.os, "killpg", side_effect=PermissionError("denied")),
+        ):
             with self.assertRaisesRegex(OSError, "disk full"):
                 delegate_jobs.start_tracked_delegate(
                     self.run_dir, "02-qwen-orphan", ["qwen", "--prompt", "prompt"], cwd=self.repo
@@ -1242,9 +1330,11 @@ class DelegateContractTests(unittest.TestCase):
         delegate_jobs.ensure_manifest(self.run_dir)
         process = mock.Mock(pid=4242)
         session_id = "12345678-1234-1234-1234-123456789abc"
-        with mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process), mock.patch.object(
-            delegate_jobs, "resolve_launch_session", side_effect=OSError("store unavailable")
-        ), contextlib.redirect_stderr(io.StringIO()):
+        with (
+            mock.patch.object(delegate_jobs.subprocess, "Popen", return_value=process),
+            mock.patch.object(delegate_jobs, "resolve_launch_session", side_effect=OSError("store unavailable")),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             for index, tool in enumerate(("claude", "copilot"), start=1):
                 label = f"0{index}-{tool}-capture"
                 result = delegate_jobs.start_tracked_delegate(
@@ -1290,18 +1380,20 @@ class DelegateContractTests(unittest.TestCase):
 
         status_args = mock.Mock(run_dir=str(self.run_dir), label=None, json=True)
         activity_args = mock.Mock(run_dir=str(self.run_dir), label=None, json=True, max_idle=60)
-        with mock.patch.object(delegate_jobs, "delegate_status", side_effect=status), contextlib.redirect_stdout(
-            io.StringIO()
-        ) as output:
+        with (
+            mock.patch.object(delegate_jobs, "delegate_status", side_effect=status),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
             self.assertEqual(delegate_jobs.command_status(status_args), 0)
         status_rows = json.loads(output.getvalue())
         self.assertEqual({row["label"]: row["session_id"] for row in status_rows}, session_ids)
 
-        with mock.patch.object(delegate_jobs, "delegate_status", side_effect=status), mock.patch.object(
-            delegate_jobs, "resolve_session_path", return_value=None
-        ), mock.patch.object(delegate_jobs, "helper_activity", return_value={}), contextlib.redirect_stdout(
-            io.StringIO()
-        ) as output:
+        with (
+            mock.patch.object(delegate_jobs, "delegate_status", side_effect=status),
+            mock.patch.object(delegate_jobs, "resolve_session_path", return_value=None),
+            mock.patch.object(delegate_jobs, "helper_activity", return_value={}),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
             self.assertEqual(delegate_jobs.command_activity(activity_args), 0)
         activity_rows = json.loads(output.getvalue())
         self.assertEqual({row["label"]: row["session_id"] for row in activity_rows}, session_ids)
@@ -1337,17 +1429,20 @@ class DelegateContractTests(unittest.TestCase):
             }
 
         args = mock.Mock(run_dir=str(self.run_dir), label=None, json=True, max_idle=60)
-        with mock.patch.object(delegate_jobs, "delegate_status", side_effect=status), mock.patch.object(
-            delegate_jobs, "resolve_session_path", return_value=self.root / "session-source"
-        ), mock.patch.object(
-            delegate_jobs,
-            "session_activity",
-            return_value={
-                "activity_source": "session_transcript",
-                "last_activity_at": "2026-07-23T00:00:00Z",
-                "last_activity_age_s": 1,
-            },
-        ) as session_activity, contextlib.redirect_stdout(io.StringIO()) as output:
+        with (
+            mock.patch.object(delegate_jobs, "delegate_status", side_effect=status),
+            mock.patch.object(delegate_jobs, "resolve_session_path", return_value=self.root / "session-source"),
+            mock.patch.object(
+                delegate_jobs,
+                "session_activity",
+                return_value={
+                    "activity_source": "session_transcript",
+                    "last_activity_at": "2026-07-23T00:00:00Z",
+                    "last_activity_age_s": 1,
+                },
+            ) as session_activity,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
             self.assertEqual(delegate_jobs.command_activity(args), 0)
 
         rows = json.loads(output.getvalue())
@@ -1393,11 +1488,12 @@ class DelegateContractTests(unittest.TestCase):
             "session_id": "ses_owned",
         }
         args = mock.Mock(run_dir=str(self.run_dir), label=None, json=True, max_idle=60)
-        with mock.patch.object(delegate_jobs, "delegate_status", return_value=status), mock.patch.object(
-            delegate_jobs, "resolve_session_path", return_value=None
-        ), mock.patch.object(delegate_jobs.time, "time", return_value=1010), contextlib.redirect_stdout(
-            io.StringIO()
-        ) as output:
+        with (
+            mock.patch.object(delegate_jobs, "delegate_status", return_value=status),
+            mock.patch.object(delegate_jobs, "resolve_session_path", return_value=None),
+            mock.patch.object(delegate_jobs.time, "time", return_value=1010),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
             self.assertEqual(delegate_jobs.command_activity(args), 0)
 
         row = json.loads(output.getvalue())[0]
@@ -1407,11 +1503,12 @@ class DelegateContractTests(unittest.TestCase):
         self.assertTrue(row["healthy"])
 
         text_args = mock.Mock(run_dir=str(self.run_dir), label=None, json=False, max_idle=60)
-        with mock.patch.object(delegate_jobs, "delegate_status", return_value=status), mock.patch.object(
-            delegate_jobs, "resolve_session_path", return_value=None
-        ), mock.patch.object(delegate_jobs.time, "time", return_value=1010), contextlib.redirect_stdout(
-            io.StringIO()
-        ) as text_output:
+        with (
+            mock.patch.object(delegate_jobs, "delegate_status", return_value=status),
+            mock.patch.object(delegate_jobs, "resolve_session_path", return_value=None),
+            mock.patch.object(delegate_jobs.time, "time", return_value=1010),
+            contextlib.redirect_stdout(io.StringIO()) as text_output,
+        ):
             self.assertEqual(delegate_jobs.command_activity(text_args), 0)
         self.assertIn(f"helper_activity={outfile}", text_output.getvalue())
 
@@ -1437,7 +1534,10 @@ class DelegateContractTests(unittest.TestCase):
         database = self.root / "opencode.db"
         updated_ms = int(delegate_jobs.time.time() * 1000)
         make_opencode_store(
-            database, "ses_owned", updated_ms, [("msg_1", "assistant", updated_ms, "text", json.dumps({"type": "text"}))]
+            database,
+            "ses_owned",
+            updated_ms,
+            [("msg_1", "assistant", updated_ms, "text", json.dumps({"type": "text"}))],
         )
         label = "01-opencode-activity"
         entry = {
@@ -1464,9 +1564,11 @@ class DelegateContractTests(unittest.TestCase):
             "session_id": "ses_owned",
         }
         args = mock.Mock(run_dir=str(self.run_dir), label=None, json=True, max_idle=60)
-        with mock.patch.object(delegate_jobs, "delegate_status", return_value=status), mock.patch.object(
-            delegate_jobs, "resolve_session_path", return_value=database
-        ), contextlib.redirect_stdout(io.StringIO()) as output:
+        with (
+            mock.patch.object(delegate_jobs, "delegate_status", return_value=status),
+            mock.patch.object(delegate_jobs, "resolve_session_path", return_value=database),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
             self.assertEqual(delegate_jobs.command_activity(args), 0)
 
         row = json.loads(output.getvalue())[0]
@@ -1482,9 +1584,11 @@ class DelegateContractTests(unittest.TestCase):
         request_path.write_text(json.dumps(self.request), encoding="utf-8")
         delegate_jobs.ensure_manifest(self.run_dir)
         args = mock.Mock(run_dir=str(self.run_dir), policy=str(policy_path), request=str(request_path))
-        with mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}), mock.patch.object(
-            delegate_jobs, "start_tracked_delegate"
-        ) as start, contextlib.redirect_stderr(io.StringIO()):
+        with (
+            mock.patch.dict(os.environ, {delegate_jobs.ARTIFACT_ROOT_ENV: str(self.artifact_root)}),
+            mock.patch.object(delegate_jobs, "start_tracked_delegate") as start,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             self.assertEqual(delegate_jobs.command_launch(args), 2)
         start.assert_not_called()
         feedback = json.loads((self.run_dir / f"{self.request['label']}-request-feedback.json").read_text())
@@ -1529,8 +1633,9 @@ class DelegateContractTests(unittest.TestCase):
         delegate_jobs.save_manifest(self.run_dir, manifest)
         args = mock.Mock(run_dir=str(self.run_dir), label=None, timeout=None, interval=0, json=False)
 
-        with mock.patch.object(delegate_jobs, "process_running", return_value=False), contextlib.redirect_stdout(
-            io.StringIO()
+        with (
+            mock.patch.object(delegate_jobs, "process_running", return_value=False),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
             # A wrapper that died before writing *-status.json must not report
             # exit 0 ("success") from wait: PM's evidence gate still rejects
@@ -1699,8 +1804,9 @@ class DelegateContractTests(unittest.TestCase):
         manifest["delegates"][entry["label"]] = entry
         delegate_jobs.save_manifest(self.run_dir, manifest)
         args = mock.Mock(run_dir=str(self.run_dir), label=None, timeout=None, interval=0, json=False)
-        with mock.patch.object(delegate_jobs, "process_running", return_value=False), contextlib.redirect_stdout(
-            io.StringIO()
+        with (
+            mock.patch.object(delegate_jobs, "process_running", return_value=False),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(delegate_jobs.command_wait(args), 1)
 
@@ -1757,9 +1863,11 @@ class DelegateContractTests(unittest.TestCase):
             "status_file": str(status_file),
         }
 
-        with mock.patch.object(delegate_jobs, "process_identity", return_value="reused-start unrelated-command"), mock.patch.object(
-            delegate_jobs, "tracked_wrapper_running", return_value=False
-        ), mock.patch.object(delegate_jobs.os, "killpg") as killpg:
+        with (
+            mock.patch.object(delegate_jobs, "process_identity", return_value="reused-start unrelated-command"),
+            mock.patch.object(delegate_jobs, "tracked_wrapper_running", return_value=False),
+            mock.patch.object(delegate_jobs.os, "killpg") as killpg,
+        ):
             delegate_jobs.force_cancel_entry(entry)
 
         killpg.assert_not_called()
@@ -1779,9 +1887,11 @@ class DelegateContractTests(unittest.TestCase):
         )
         entry = {"label": "01-opencode-permission", "pid": 3131, "status_file": str(status_file)}
 
-        with mock.patch.object(delegate_jobs, "process_identity", return_value="original-start"), mock.patch.object(
-            delegate_jobs.os, "getpgid", return_value=4242
-        ), mock.patch.object(delegate_jobs.os, "killpg", side_effect=PermissionError("denied")):
+        with (
+            mock.patch.object(delegate_jobs, "process_identity", return_value="original-start"),
+            mock.patch.object(delegate_jobs.os, "getpgid", return_value=4242),
+            mock.patch.object(delegate_jobs.os, "killpg", side_effect=PermissionError("denied")),
+        ):
             with self.assertRaises(PermissionError):
                 delegate_jobs.force_cancel_entry(entry)
 
@@ -1856,11 +1966,13 @@ class DelegateContractTests(unittest.TestCase):
             delegate_jobs.mark_cancelled_entry(entry, forced=True, returncode=-signal.SIGKILL)
 
         args = mock.Mock(run_dir=str(self.run_dir), label=None, timeout=0.0, interval=0.01, json=True)
-        with mock.patch.object(delegate_jobs, "tracked_wrapper_running", return_value=False), mock.patch.object(
-            delegate_jobs, "tracked_child_running", return_value=True
-        ), mock.patch.object(delegate_jobs, "signal_tracked_child", return_value=True), mock.patch.object(
-            delegate_jobs, "force_cancel_entry", side_effect=force
-        ) as force_cancel, contextlib.redirect_stdout(io.StringIO()):
+        with (
+            mock.patch.object(delegate_jobs, "tracked_wrapper_running", return_value=False),
+            mock.patch.object(delegate_jobs, "tracked_child_running", return_value=True),
+            mock.patch.object(delegate_jobs, "signal_tracked_child", return_value=True),
+            mock.patch.object(delegate_jobs, "force_cancel_entry", side_effect=force) as force_cancel,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
             with self.assertRaisesRegex(delegate_jobs.DelegateJobsError, "01-opencode-check"):
                 delegate_jobs.command_cancel(args)
 

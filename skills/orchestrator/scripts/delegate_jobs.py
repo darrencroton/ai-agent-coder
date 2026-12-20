@@ -682,6 +682,11 @@ def command_profiles(args: argparse.Namespace) -> int:
             "read_only_enforcement": "prompt-enforced-workspace-confined",
             "read_write_enforcement": "mechanical-sandbox-workspace-write",
         }
+    elif codex_profile == "outer-sandbox":
+        profiles["codex"] = {
+            "read_only_enforcement": "prompt-enforced-outer-sandbox",
+            "read_write_enforcement": "outer-sandbox",
+        }
     print(
         json.dumps(
             {"schema_version": RUN_SCHEMA_VERSION, "codex_sandbox": codex_profile, "profiles": profiles},

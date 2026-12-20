@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -151,7 +152,11 @@ def load_json_object(path: Path, label: str) -> dict[str, Any]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise DelegateContractError(
-            [ContractIssue("missing-file", label, f"{label} file does not exist: {path}", f"Create {path} as valid JSON.")]
+            [
+                ContractIssue(
+                    "missing-file", label, f"{label} file does not exist: {path}", f"Create {path} as valid JSON."
+                )
+            ]
         ) from exc
     except json.JSONDecodeError as exc:
         raise DelegateContractError(
@@ -166,7 +171,11 @@ def load_json_object(path: Path, label: str) -> dict[str, Any]:
         ) from exc
     if not isinstance(payload, dict):
         raise DelegateContractError(
-            [ContractIssue("wrong-type", label, f"{label} must be a JSON object", "Replace the top-level value with an object.")]
+            [
+                ContractIssue(
+                    "wrong-type", label, f"{label} must be a JSON object", "Replace the top-level value with an object."
+                )
+            ]
         )
     return payload
 
@@ -175,7 +184,9 @@ def _required_string(payload: dict[str, Any], field: str, issues: list[ContractI
     value = payload.get(field)
     if not isinstance(value, str) or not value.strip():
         issues.append(
-            ContractIssue("missing-field", field, f"{field} must be a non-empty string", f"Set {field} to the required value.")
+            ContractIssue(
+                "missing-field", field, f"{field} must be a non-empty string", f"Set {field} to the required value."
+            )
         )
         return ""
     return value.strip()
@@ -198,7 +209,9 @@ def _optional_string(payload: dict[str, Any], field: str, issues: list[ContractI
     return value.strip()
 
 
-def _string_list(payload: dict[str, Any], field: str, issues: list[ContractIssue], *, required: bool = False) -> list[str]:
+def _string_list(
+    payload: dict[str, Any], field: str, issues: list[ContractIssue], *, required: bool = False
+) -> list[str]:
     value = payload.get(field)
     if value is None and not required:
         return []
@@ -208,7 +221,7 @@ def _string_list(payload: dict[str, Any], field: str, issues: list[ContractIssue
                 "wrong-type",
                 field,
                 f"{field} must be a JSON array of non-empty strings",
-                f"Set {field} to an array such as [\"value\"].",
+                f'Set {field} to an array such as ["value"].',
             )
         )
         return []
@@ -227,9 +240,7 @@ def _validate_schema_version(payload: dict[str, Any], label: str, issues: list[C
         )
 
 
-def _validate_fields(
-    payload: dict[str, Any], allowed: set[str], label: str, issues: list[ContractIssue]
-) -> None:
+def _validate_fields(payload: dict[str, Any], allowed: set[str], label: str, issues: list[ContractIssue]) -> None:
     for field in sorted(set(payload) - allowed):
         issues.append(
             ContractIssue(
@@ -548,7 +559,11 @@ def validate_contract(policy: dict[str, Any], request: dict[str, Any], run_dir: 
             )
     files = _string_list(request, "files", issues, required=True)
     constraints = _string_list(request, "constraints", issues, required=True)
-    resolved_files = [path for index, value in enumerate(files) if (path := _resolve_repo_file(repo, value, f"files[{index}]", issues))]
+    resolved_files = [
+        path
+        for index, value in enumerate(files)
+        if (path := _resolve_repo_file(repo, value, f"files[{index}]", issues))
+    ]
     for index, path in enumerate(resolved_files):
         if not path.exists():
             issues.append(
@@ -666,11 +681,25 @@ def compile_skill_bundle(skill_name: str) -> str:
             path.relative_to(skill_dir.resolve())
         except ValueError as exc:
             raise DelegateContractError(
-                [ContractIssue("skill-resource-outside-root", "required_skills", f"skill resource escapes its root: {path}", "Fix the skill package before launching.")]
+                [
+                    ContractIssue(
+                        "skill-resource-outside-root",
+                        "required_skills",
+                        f"skill resource escapes its root: {path}",
+                        "Fix the skill package before launching.",
+                    )
+                ]
             ) from exc
         if not path.is_file():
             raise DelegateContractError(
-                [ContractIssue("skill-resource-missing", "required_skills", f"required skill resource is missing: {path}", "Restore the complete skill package before launching.")]
+                [
+                    ContractIssue(
+                        "skill-resource-missing",
+                        "required_skills",
+                        f"required skill resource is missing: {path}",
+                        "Restore the complete skill package before launching.",
+                    )
+                ]
             )
         text = path.read_text(encoding="utf-8")
         seen.add(path)
@@ -722,7 +751,7 @@ def render_delegate_prompt(contract: dict[str, Any], *, embed_skills: bool = Tru
         embedded = _embedded_skills(skills) if embed_skills else ""
         prompt = f"""{header}
 
-TASK: {contract['task']}
+TASK: {contract["task"]}
 
 ACCESS: read-write
 
@@ -739,13 +768,13 @@ FILES:
 {files}
 
 CONTEXT:
-{contract['context'] or '(none)'}
+{contract["context"] or "(none)"}
 
 CONSTRAINTS:
 {constraint_text}
 
 RETURN:
-{contract['expected_output']}
+{contract["expected_output"]}
 """
         if embedded:
             prompt += f"\nEMBEDDED SKILL INSTRUCTIONS:\n{embedded}\n"
@@ -766,7 +795,7 @@ RETURN:
     embedded = _embedded_skills(skills) if embed_skills else ""
     prompt = f"""DELEGATE MODE: read-only - no edits, no state-changing commands, no orchestrator skill, no re-delegation, no commits, report blockers.
 
-TASK: {contract['task']}
+TASK: {contract["task"]}
 
 ACCESS: read-only
 
@@ -777,13 +806,13 @@ FILES:
 {files}
 
 CONTEXT:
-{contract['context'] or '(none)'}
+{contract["context"] or "(none)"}
 
 CONSTRAINTS:
 {constraint_text}
 
 RETURN:
-{contract['expected_output']}
+{contract["expected_output"]}
 """
     if embedded:
         prompt += f"\nEMBEDDED SKILL INSTRUCTIONS:\n{embedded}\n"
@@ -792,6 +821,33 @@ RETURN:
 
 CODEX_SANDBOX_ENV = "ORCHESTRATOR_CODEX_SANDBOX"
 CODEX_SANDBOX_PROFILES = ("mechanical", "sandbox-network")
+# Set to 1 by an OS sandbox that confines this whole process tree (srt, agent-sandbox).
+OUTER_SANDBOX_ENV = "SANDBOX_RUNTIME"
+
+
+def inside_outer_sandbox() -> bool:
+    """Whether this process runs inside an OS sandbox: the sandbox's marker
+    variable, and the confinement itself, which a stale variable cannot
+    fake: on Linux a seccomp filter inside a user namespace, on macOS a
+    Seatbelt profile."""
+    if os.environ.get(OUTER_SANDBOX_ENV) != "1":
+        return False
+    try:
+        if sys.platform.startswith("linux"):
+            status = Path("/proc/self/status").read_text(encoding="utf-8")
+            uid_map = Path("/proc/self/uid_map").read_text(encoding="utf-8").split()
+            return re.search(r"^Seccomp:\s*2$", status, re.MULTILINE) is not None and uid_map[:3] != [
+                "0",
+                "0",
+                "4294967295",
+            ]
+        if sys.platform == "darwin":
+            import ctypes
+
+            return ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check(os.getpid(), None, 0) == 1
+    except (OSError, AttributeError):
+        return False
+    return False
 
 
 def codex_sandbox_profile() -> str:
@@ -803,7 +859,14 @@ def codex_sandbox_profile() -> str:
     with network access allowed, so writes stay confined mechanically but a
     read-only delegate's no-edit rule is prompt-enforced. It is opt-in per host
     and never chosen automatically; see references/codex.md.
+
+    `outer-sandbox` is chosen, whatever the variable says, when this process
+    already runs inside an OS sandbox (`inside_outer_sandbox`), where Codex's
+    own cannot start: the delegate runs without one, confined by the sandbox
+    around it.
     """
+    if inside_outer_sandbox():
+        return "outer-sandbox"
     value = os.environ.get(CODEX_SANDBOX_ENV, "").strip() or "mechanical"
     if value not in CODEX_SANDBOX_PROFILES:
         raise DelegateContractError(
@@ -925,21 +988,34 @@ def compose_delegate_command(
         # approvals cannot escalate out of it, so the policy is pinned rather than
         # inherited from the caller. Full rationale and the verifying evidence:
         # references/codex.md.
-        if codex_sandbox_profile() == "sandbox-network":
+        profile = codex_sandbox_profile()
+        if profile == "outer-sandbox":
+            # Codex's sandbox cannot nest in the one around this process, which
+            # confines the delegate instead; approvals stay pinned off.
+            command.extend(
+                ["-c", 'sandbox_mode="danger-full-access"', "-c", 'approval_policy="never"', "--skip-git-repo-check"]
+            )
+        elif profile == "sandbox-network":
             # Opt-in per host (ORCHESTRATOR_CODEX_SANDBOX), for hosts that cannot
             # create the network namespace the default sandbox needs: the same
             # sandbox minus network isolation, still pinned against escalation.
             command.extend(
                 [
-                    "-c", 'sandbox_mode="workspace-write"',
-                    "-c", "sandbox_workspace_write.network_access=true",
-                    "-c", "sandbox_workspace_write.writable_roots=[]",
-                    "-c", 'approval_policy="never"',
+                    "-c",
+                    'sandbox_mode="workspace-write"',
+                    "-c",
+                    "sandbox_workspace_write.network_access=true",
+                    "-c",
+                    "sandbox_workspace_write.writable_roots=[]",
+                    "-c",
+                    'approval_policy="never"',
                     "--skip-git-repo-check",
                 ]
             )
         else:
-            command.extend(["-c", f'sandbox_mode="{sandbox}"', "-c", 'approval_policy="never"', "--skip-git-repo-check"])
+            command.extend(
+                ["-c", f'sandbox_mode="{sandbox}"', "-c", 'approval_policy="never"', "--skip-git-repo-check"]
+            )
             if write:
                 # Only `workspace-write` reads this table; pin it so a host's own
                 # extra writable roots are not inherited into the delegate.
