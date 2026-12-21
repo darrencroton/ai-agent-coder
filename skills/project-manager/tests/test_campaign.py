@@ -1411,6 +1411,25 @@ class TestUnsandboxedLaunchUnchanged(CampaignTestCase):
         self.assertNotIn("sandbox", out)
         self.assertIn(f"killed tmux server {CHILD_SOCKET}", out)
 
+    def test_inside_an_outer_sandbox_the_child_gets_the_sandboxed_harness_command(self) -> None:
+        """No `--sandbox`, but the CM itself runs inside one (`SANDBOX_RUNTIME=1`): the composed child
+        command is the profile's sandboxed variant, as for a seat under the toolkit's own sandbox."""
+        fake_bin = self.repo.parent / "fake-bin"
+        fake_bin.mkdir()
+        write_fake_harness(fake_bin / "codex", "exec cat -")
+        argv = self.launch_argv(self.repo.parent / "unused")
+        at = argv.index("--harness")
+        argv[at : at + 4] = ["--harness", "codex"]  # no --harness-command: the profile composes it
+        with (
+            mock.patch.dict(
+                os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}", "SANDBOX_RUNTIME": "1"}
+            ),
+            mock.patch.object(campaign, "_start_child_session") as start,
+        ):
+            code, out, err = self.run_cli(argv)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(start.call_args.args[0].command.split()[-1], "--no-daemon")
+
 
 class TestLaunchChildNodeDirectory(SandboxLaunchTestCase):
     """The launcher's directory in the dossier must be committed; the launch records where and at what commit."""

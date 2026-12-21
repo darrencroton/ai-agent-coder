@@ -565,6 +565,23 @@ def campaign_preflight(
         exclusions = sandbox.brief_product_exclusions(brief)
     except PmError as exc:
         exclusions_error = str(exc)
+    # A campaign run inside an outer sandbox (agent-sandbox, say): the sparse checkout that applies the
+    # exclusions (launch-child's and the setup trial's) sets extensions.worktreeConfig in the repository's
+    # own config, which such a sandbox keeps read-only, so it is set once outside. Git reads extensions
+    # from the repository's config only.
+    worktree_config_missing = False
+    if exclusions and sandbox.inside_sandbox():
+        name = f"extensions.worktreeConfig is on in {repo}"
+        local = git_ops.git_result(repo, "config", "--local", "--type=bool", "--get", "extensions.worktreeConfig")
+        if local[1].strip() == "true":
+            ok(name)
+        else:
+            worktree_config_missing = True
+            fail(
+                name,
+                f"run `git -C {repo} config extensions.worktreeConfig true` outside the sandbox: the sparse "
+                "checkout that applies the exclusions needs it, and the repository's config is read-only inside",
+            )
 
     # The owner's worktree setup script, if the brief names one.
     setup_section = _section(brief, "Worktree setup")
@@ -598,6 +615,8 @@ def campaign_preflight(
                     "setup.sh trial",
                     "skipped: the brief or the owner's files failed their checks above, and an unverified script is never run",
                 )
+            elif worktree_config_missing:
+                fail("setup.sh trial", "skipped: its sparse checkout needs extensions.worktreeConfig (see above)")
             elif exclusions_error is not None:
                 fail(
                     "setup.sh trial",

@@ -526,7 +526,11 @@ def _check_launch_preconditions(
     if shutil.which("tmux") is None:
         raise PmError("tmux is required to launch a child; install it")
     command, expected_model_display = profiles.launch_command(
-        harness, override=harness_command, model=model, effort=effort, sandboxed=sandbox is not None
+        harness,
+        override=harness_command,
+        model=model,
+        effort=effort,
+        sandboxed=sandbox is not None or sandbox_mod.inside_sandbox(),  # its own, or an outer one around the CM
     )
     try:
         argv = shlex.split(command)

@@ -274,6 +274,27 @@ class TestPreflight(PreflightTestCase):
         self.assertEqual(self.failures(out), ["setup.sh trial", "brief's Exclusions product: lines name product paths"])
         self.assertIn("'- product: /abs/docs/dev' is absolute", out)
 
+    def test_inside_an_outer_sandbox_exclusions_need_worktree_config_set_outside(self) -> None:
+        """Inside a sandbox the repository's config is read-only, so the sparse checkout cannot set it."""
+        brief = (self.dossier / "brief.md").read_text(encoding="utf-8")
+        brief = brief.replace(f"- `setup.sh` in this dossier, SHA-256 `{_sha(self.setup)}`.", "- none")
+        (self.dossier / "brief.md").write_text(brief + "\n## Exclusions\n- product: secret\n", encoding="utf-8")
+        (self.dossier / "setup.sh").unlink()
+        self._commit_dossier()
+        name = f"extensions.worktreeConfig is on in {self.repo.resolve()}"
+        code, out, err = self.preflight()
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn(name, out)  # outside, launch-child's sparse checkout sets it
+        with mock.patch.dict(os.environ, {"SANDBOX_RUNTIME": "1"}):
+            code, out, err = self.preflight()
+            self.assertEqual(code, 1, out + err)
+            self.assertEqual(self.failures(out), [name])
+            self.assertIn("config extensions.worktreeConfig true` outside the sandbox", out)
+            self._git("config", "extensions.worktreeConfig", "true")
+            code, out, err = self.preflight()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"ok    {name}\n", out)
+
     def test_the_trial_applies_the_exclusions_and_fails_a_setup_that_recreates_one(self) -> None:
         (self.repo / "secret").mkdir()
         (self.repo / "secret" / "x.txt").write_text("owner notes\n", encoding="utf-8")

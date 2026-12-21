@@ -14,7 +14,8 @@ and everything it starts:
 
 - bubblewrap (`bwrap`): a user and mount namespace over a read-only view of
   `/`. Each existing `allowWrite` path is bound writable, each `denyWrite`
-  path read-only over that, each `denyRead` path hidden (a directory behind
+  path read-only over that (unless it lies in a hidden or private
+  directory, which it would expose), each `denyRead` path hidden (a directory behind
   an empty tmpfs, a file behind `/dev/null`); mounts apply shallowest first,
   so the more specific entry wins. `/tmp`, `/run/user/<uid>`, the tmux socket
   directory and munge's socket directory are private and empty, which hides
@@ -334,6 +335,13 @@ class Plan:
                     paths = self._placeholder(entry, write_roots)
                 operations += [(path.count("/"), order, path) for path in paths]
         denied_dirs: list[str] = list(hidden)  # allowRead re-exposes a path beneath any of these
+        masked: list[str] = list(hidden)  # every mask, files too: what a deny-write bind must not show
+        # Host folders bound writable; a job's scratch is bound before the policy's masks, so one beneath
+        # a deny-read path is hidden.
+        policy_masks = [path for _depth, order, path in operations if order == 0]
+        host_writes = [
+            p for p in self.write if p not in ("/dev", "/tmp") and not any(_under(p, m) for m in policy_masks)
+        ]
         for _depth, order, path in sorted(set(operations)):
             is_dir = os.path.isdir(path)
             if order == 1 and not any(_under(path, d) for d in denied_dirs):
@@ -341,12 +349,19 @@ class Plan:
             uncovers = [h for h in hidden if _under(h, path)] if order else []  # a deny-read mask only hides
             if uncovers and (order == 3 or path == cwd):
                 continue  # a bind here would uncover a private directory; the root is read-only anyway
+            # The mount in effect is the deepest, and at one path a write bind, applied after the mask.
+            covering = [
+                (len(p), kind) for kind, paths in enumerate((masked, host_writes)) for p in paths if _under(path, p)
+            ]
+            if order == 3 and covering and max(covering)[1] == 0:
+                continue  # hidden, or private: a read-only bind would only show it, and nothing writes to the host here
             if uncovers:
                 raise SetupError(f"{path} would expose {', '.join(uncovers)}, which the sandbox keeps private")
             if order == 2:
                 _refuse_host_code(path)
             if order == 0:
                 self.binds += ["--tmpfs", path] if is_dir else ["--ro-bind", "/dev/null", path]
+                masked.append(path)
                 if is_dir:
                     denied_dirs.append(path)
             elif order == 1:
@@ -354,6 +369,7 @@ class Plan:
             elif order == 2:
                 self.binds += ["--bind", path, path]
                 self.write.append(path)
+                host_writes.append(path)
             else:
                 self.binds += ["--ro-bind", path if os.path.exists(path) else "/dev/null", path]
 
