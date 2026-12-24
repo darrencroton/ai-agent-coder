@@ -53,6 +53,8 @@ class PreflightTestCase(PmTestCase):
         self.parent.mkdir()
         self.results = self.repo.parent / "results"
         self.results.mkdir()
+        self.ledger = self.repo.parent / "ledger"
+        self.ledger.mkdir()
         self.dossier = self.repo.parent / "dossier"
         self.dossier.mkdir()
         self.setup = "ln -s README.md scaffold\n"
@@ -73,6 +75,7 @@ class PreflightTestCase(PmTestCase):
             "## Allowed paths\n"
             f"- Node worktree parent: `{self.parent}`.\n"
             f"- Results root: `{self.results}`.\n"
+            f"- Ledger directory: `{self.ledger}`\n"
             f"- Protected-paths policy file: `campaign-policy.json`, SHA-256 `{policy_sha}`.\n"
             + ("- Git-ignored output directories: none\n" if output_line else "")
             + f"## Worktree setup\n- `setup.sh` in this dossier, SHA-256 `{setup_sha}`.\n"
@@ -753,44 +756,43 @@ class TestResultsRoot(PreflightTestCase):
 
 
 class TestLedgerDirectoryAndBudgets(PreflightTestCase):
-    """The brief's `- Ledger directory:` line is optional (a note when absent) but, when present, absolute, separate
-    from the campaign's own directories and a writable directory; the `- Plan-node budgets:` line must read."""
+    """The brief's `- Ledger directory:` line is required, one absolute path in backticks, disjoint from the
+    campaign's own directories and the shared ledgers, and a writable directory; the `- Plan-node budgets:` line
+    must read."""
 
     def with_lines(self, *, ledger: str | None = None, budgets: str | None = None) -> None:
         self.write_brief()
         brief = self.dossier / "brief.md"
         text = brief.read_text(encoding="utf-8")
         if ledger is not None:
-            text = text.replace("## Worktree setup", f"- Ledger directory: `{ledger}`.\n## Worktree setup")
+            text = text.replace(f"- Ledger directory: `{self.ledger}`\n", ledger)
         if budgets is not None:
             text = text.replace("- max_parallel: 1", f"- Plan-node budgets: {budgets}\n- max_parallel: 1")
         brief.write_text(text, encoding="utf-8")
         self._commit_dossier()
 
-    def test_a_brief_with_neither_line_passes_with_a_note_for_each(self) -> None:
+    def test_the_fixture_passes_and_a_brief_without_a_budgets_line_gets_a_note(self) -> None:
         code, out, err = self.preflight()
         self.assertEqual(code, 0, out + err)
-        self.assertIn("the brief names no ledger directory", out)
+        self.assertIn(f"ledger directory {self.ledger} is separate from the campaign's own directories", out)
         self.assertIn("no `- Plan-node budgets:` line", out)
 
-    def test_a_ledger_directory_must_be_absolute_separate_and_writable(self) -> None:
-        own = self.repo.parent / "ledger"
-        own.mkdir()
-        self.with_lines(ledger=str(own), budgets="campaign 3; T1 1")
-        code, out, err = self.preflight()
-        self.assertEqual(code, 0, out + err)
-        self.assertIn(f"ledger directory {own} is separate from the campaign's own directories", out)
+    def test_a_ledger_line_that_is_absent_malformed_overlapping_or_unmade_fails(self) -> None:
+        shared = str(preflight.sandbox.shared_ledger_dirs()[-1])
         for label, line, failure in (
-            ("relative", "ledger", "ledger directory ledger is absolute"),
-            ("inside the results root", f"{self.results}/ledger", "ledger directory"),
-            ("holding the dossier", str(self.repo.parent), "ledger directory"),
+            ("absent", "", "brief names the ledger directory"),
+            ("relative", "- Ledger directory: `ledger`\n", "brief's Ledger directory line"),
+            ("a trailing full stop", f"- Ledger directory: `{self.ledger}`.\n", "brief's Ledger directory line"),
+            ("inside the results root", f"- Ledger directory: `{self.results}/ledger`\n", "ledger directory"),
+            ("holding the dossier", f"- Ledger directory: `{self.repo.parent}`\n", "ledger directory"),
+            ("inside a shared ledger", f"- Ledger directory: `{shared}/campaign`\n", "ledger directory"),
         ):
             with self.subTest(label):
                 self.with_lines(ledger=line)
                 code, out, err = self.preflight()
                 self.assertEqual(code, 1, out + err)
                 self.assertTrue(any(f.startswith(failure) for f in self.failures(out)), out)
-        self.with_lines(ledger=str(self.repo.parent / "absent"))
+        self.with_lines(ledger=f"- Ledger directory: `{self.repo.parent / 'absent'}`\n")
         code, out, err = self.preflight("--owner")
         self.assertEqual(code, 0, out + err)
         self.assertIn(f"todo  ledger directory {self.repo.parent / 'absent'} exists and is writable", out)
@@ -803,17 +805,19 @@ class TestLedgerDirectoryAndBudgets(PreflightTestCase):
 
 
 class TestRemoteHost(PreflightTestCase):
-    """`--host` reads that host's node worktree parent and results root from the brief's Remote hosts section,
-    and only those two lines change."""
+    """`--host` reads that host's node worktree parent, results root and ledger directory from the brief's Remote
+    hosts section, and only those lines change."""
 
     def setUp(self) -> None:
         super().setUp()
         self.host_parent = self.repo.parent / "host-worktrees"
         self.host_results = self.repo.parent / "host-results"
+        self.host_ledger = self.repo.parent / "host-ledger"
         self.write_brief(
             extra="\n## Remote hosts\n"
             f"- siteb node worktree parent: `{self.host_parent}`\n"
             f"- siteb results root: `{self.host_results}`\n"
+            f"- siteb ledger directory: `{self.host_ledger}`\n"
         )
         self._commit_dossier()
 
@@ -822,15 +826,17 @@ class TestRemoteHost(PreflightTestCase):
         self.assertEqual(code, 1, out + err)
         self.assertIn(f"node worktree parent {self.host_parent} exists and is writable", self.failures(out))
         self.assertIn(f"results root {self.host_results} exists and is writable", self.failures(out))
-        self.host_parent.mkdir()
-        self.host_results.mkdir()
-        self.parent.rmdir()
-        self.results.rmdir()
+        self.assertIn(f"ledger directory {self.host_ledger} exists and is writable", self.failures(out))
+        for made in (self.host_parent, self.host_results, self.host_ledger):
+            made.mkdir()
+        for gone in (self.parent, self.results, self.ledger):
+            gone.rmdir()
         self.assertEqual(self.preflight("--host", "siteb")[0], 0)
         code, out, err = self.preflight("--host", "other")
         self.assertEqual(code, 1, out + err)
         self.assertTrue(any(f.startswith("brief names host other's node worktree parent") for f in self.failures(out)))
         self.assertTrue(any(f.startswith("brief names host other's results root") for f in self.failures(out)))
+        self.assertTrue(any(f.startswith("brief names host other's ledger directory") for f in self.failures(out)))
 
     def test_owner_launcher_and_a_bad_name_are_refused(self) -> None:
         cases = {

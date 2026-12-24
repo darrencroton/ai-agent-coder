@@ -304,20 +304,6 @@ class CountsTests(DossierTestCase):
             "WARNING: work.md's Nodes table lacks 1 node(s) archived in validation/: c; the node counts above are stale",
         )
 
-    def test_a_run_the_cm_stopped_with_stop_child_is_stopped_not_active(self) -> None:
-        self.build()
-        run = self.dossier / "validation" / "b" / "state" / "r9"
-        _write_run(run, "active", None, [1], ["2026-01-01T09:00:00Z"])
-        with open(run / "events.jsonl", "a") as events:
-            events.write(
-                json.dumps({"kind": "stop", "note": "stopped by stop-child: reboot", "data": {"by": "stop-child"}})
-                + "\n"
-            )
-        self.assertIn(
-            "run b r9 status stopped steers/relaunches 1 seconds 0 = 0h 0m 0s stop stopped by stop-child: reboot",
-            dossier.counts(self.dossier),
-        )
-
     def test_a_diff_that_is_not_a_two_revision_range_is_refused(self) -> None:
         self.build()
         repo = self.product_repo()

@@ -282,10 +282,10 @@ def campaign_preflight(
     host: str | None = None,
 ) -> list[Check]:
     """The mechanical half of reconcile. With `host`, the check a remote host's
-    site agent runs there: the node worktree parent and the results root are
-    that host's lines in the brief's `## Remote hosts` section
-    (`- <host> node worktree parent:`, `- <host> results root:`), and every
-    other check is the same."""
+    site agent runs there: the node worktree parent, the results root and the
+    ledger directory are that host's lines in the brief's `## Remote hosts`
+    section (`- <host> node worktree parent:`, `- <host> results root:`,
+    `- <host> ledger directory:`), and every other check is the same."""
     checks: list[Check] = []
 
     def ok(name: str) -> None:
@@ -594,18 +594,21 @@ def campaign_preflight(
     elif "setup.sh" in setup_section:
         setup_path = dossier / "setup.sh"
         setup_pin = SHA256.search(setup_section)
+        # Read once: the bytes hashed are the bytes the trial runs (`campaign.run_setup_script`).
+        setup_bytes = setup_path.read_bytes() if setup_path.is_file() else b""
+        setup_sha256 = hashlib.sha256(setup_bytes).hexdigest()
         if not setup_path.is_file():
             fail("setup.sh is in the dossier", "the brief names it; commit it beside brief.md")
         elif not setup_pin:
             fail("setup.sh is pinned", "add its SHA-256 to the Worktree setup section")
-        elif sha256_of(setup_path) != setup_pin.group(1):
+        elif setup_sha256 != setup_pin.group(1):
             fail(
                 "setup.sh matches its pin",
-                f"its SHA-256 is {sha256_of(setup_path)}; "
-                + pin_fix(sha256_of(setup_path), "a changed script is a question to the owner"),
+                f"its SHA-256 is {setup_sha256}; "
+                + pin_fix(setup_sha256, "a changed script is a question to the owner"),
             )
             integrity = False
-        elif not setup_path.read_text(encoding="utf-8", errors="replace").strip():
+        elif not setup_bytes.decode("utf-8", errors="replace").strip():
             fail("setup.sh is not blank", "launch-child refuses a blank script")
         else:
             ok("setup.sh matches its pin")
@@ -625,7 +628,7 @@ def campaign_preflight(
                     "as a launch would",
                 )
             else:
-                checks.append(_trial_setup(repo, tree, setup_path, exclusions))
+                checks.append(_trial_setup(repo, tree, setup_path, setup_bytes, exclusions))
     elif "none" not in setup_section.lower():
         fail("Worktree setup names setup.sh or none", "the section is present but names neither")
     else:
@@ -833,37 +836,38 @@ def campaign_preflight(
                 ok(f"results root {results_dir} is separate from the campaign's own directories")
             directory("results root", results_dir)
 
-    # This campaign's ledger directory, where its children's per-run ledger files go (`launch-child --ledger-dir`).
+    # This campaign's ledger directory, where its children's per-run ledger files go (`launch-child --ledger-dir`):
+    # required, read and checked by the functions `launch-child` uses.
     ledger_label = "Ledger directory" if host is None else f"{host} ledger directory"
-    ledger_text = _pin_line(paths_text, ledger_label, 0)
-    ledger_match = BACKTICKED.search(ledger_text) if ledger_text else None
-    if not ledger_match:
-        note(
-            f"the brief names no ledger directory: a child then writes the toolkit's shared ledger and can read other "
-            f"campaigns' review and outcome records; add `- {ledger_label}: `<absolute directory>`` under {section_name}"
-        )
+    try:
+        ledger_dir = sandbox.brief_ledger_dir(brief, host)
+    except PmError as exc:
+        fail(f"brief's {ledger_label} line is one absolute path in backticks", str(exc))
     else:
-        ledger_dir = Path(ledger_match.group(1)).expanduser()
-        if not ledger_dir.is_absolute():
-            fail(f"ledger directory {ledger_dir} is absolute", "name the directory by its absolute path")
+        if ledger_dir is None:
+            fail(
+                f"brief names host {host}'s ledger directory" if host else "brief names the ledger directory",
+                f"add `- {ledger_label}: `<absolute directory>`` under {section_name}; every child writes its "
+                "ledger files there, and launch-child refuses a brief without it",
+            )
         else:
-            others = {"the dossier": dossier, "the toolkit checkout": sandbox.toolkit_root()}
-            for what, other in (
-                ("the node worktree parent", parent_dir),
-                ("the results root", results_dir),
-                ("the product repository", repo),
-                ("the integration checkout", worktree.expanduser() if worktree is not None else None),
-            ):
-                if other is not None and other.is_absolute():
-                    others[what] = other
-            overlapped = [what for what, other in others.items() if _overlaps(ledger_dir, other)]
-            if overlapped:
-                fail(
-                    f"ledger directory {ledger_dir} is separate from the campaign's own directories",
-                    f"it overlaps {', '.join(overlapped)}; name a directory outside all of them",
-                )
+            refusals = sandbox.ledger_dir_refusals(
+                ledger_dir,
+                {
+                    "the dossier": dossier,
+                    "the node worktree parent": parent_dir,
+                    "the results root": results_dir,
+                    "the product repository": repo,
+                    "the integration checkout": worktree.expanduser() if worktree is not None else None,
+                },
+            )
+            name = (
+                f"ledger directory {ledger_dir} is separate from the campaign's own directories and the shared ledgers"
+            )
+            if refusals:
+                fail(name, f"{'; '.join(refusals)}; name a directory outside all of them")
             else:
-                ok(f"ledger directory {ledger_dir} is separate from the campaign's own directories")
+                ok(name)
             directory("ledger directory", ledger_dir)
 
     # The plan-node budgets `launch-child` reports against (budget.py).
@@ -925,13 +929,14 @@ def campaign_preflight(
     return checks
 
 
-def _trial_setup(repo: Path, head: str, setup_path: Path, exclusions: list[str]) -> Check:
+def _trial_setup(repo: Path, head: str, setup_path: Path, setup_bytes: bytes, exclusions: list[str]) -> Check:
     """Run the setup script in a throwaway detached worktree of the integration
     head with the code `launch-child --setup` uses, then remove the worktree:
     the brief's product `exclusions` are removed by the same sparse checkout
     first, and an excluded path the script recreates fails the trial as it
-    would the launch. The log is read before removal, so a failure carries
-    its tail."""
+    would the launch. `setup_bytes` is the script as read and hashed, which
+    runs, not whatever `setup_path` holds by then. The log is read before
+    removal, so a failure carries its tail."""
     name = "setup.sh runs in a fresh worktree and leaves it clean"
     temp = Path(tempfile.mkdtemp(prefix="pm-preflight-"))
     trial = temp / "worktree"
@@ -943,7 +948,7 @@ def _trial_setup(repo: Path, head: str, setup_path: Path, exclusions: list[str])
             return Check(name, False, f"could not add a trial worktree: {err.strip()}")
         try:
             campaign.apply_exclusions(trial, exclusions, left_behind=left_behind)
-            campaign.run_setup_script(setup_path, trial, log=log, left_behind=left_behind)
+            campaign.run_setup_script(setup_path, setup_bytes, trial, log=log, left_behind=left_behind)
             campaign.refuse_excluded_paths(trial, exclusions, left_behind=left_behind)
             result = Check(name, True)
         except PmError as exc:

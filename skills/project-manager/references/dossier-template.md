@@ -58,7 +58,7 @@ nodes/*/reviews/*/orchestrator/
 - Instrument paths: <product paths that become protected once their controls pass; none>
 - Node worktree parent: `<absolute directory the owner has trusted in each harness>`
 - Results root: `<absolute directory outside the product repository, the dossier and the node worktree parent; stop-child --archive copies each node's outputs there>`
-- Ledger directory: `<absolute directory outside the product repository, the dossier, the node worktree parent and the results root; this campaign's child PMs write their per-run ledger files here and no other campaign's: launch-child --ledger-dir takes it>`
+- Ledger directory: `<required: absolute directory outside the product repository, the dossier, the node worktree parent, the results root and the toolkit checkout, written alone with nothing after the closing backtick; this campaign's child PMs write their per-run ledger files there: launch-child --ledger-dir takes it>`
 - Protected-paths policy file: `<path in the product repository>`, SHA-256 `<digest of the file, from shasum -a 256>` (see [campaign-mode.md](campaign-mode.md) *Launching and watching a child*)
 - Git-ignored output directories: <product directories, comma-separated, or none; stop-child --archive copies each to the results root before the node worktree is removed>
 
@@ -78,7 +78,7 @@ nodes/*/reviews/*/orchestrator/
 - <name> dossier clone: `<absolute path on that host>`
 - <name> node worktree parent: `<absolute directory on that host, trusted in each harness there>`
 - <name> results root: `<absolute directory on that host>`
-- <name> ledger directory: `<absolute directory on that host>`
+- <name> ledger directory: `<absolute directory on that host, written alone; launch-child --host <name> --ledger-dir takes it there>`
 - Message channel: <how the Campaign Manager and the site agents message each other>; ACK window <duration>; resends <N>
 - Transfer remotes: product `<remote URL>`, dossier `<remote URL>`; the pushes permitted: <the integration branch and `campaign/<id>/…` branches of the product, the dossier's branch and its archive branches, or narrower>
 

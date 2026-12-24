@@ -344,9 +344,21 @@ def build_parser() -> argparse.ArgumentParser:
     launch_child.add_argument(
         "--ledger-dir",
         metavar="DIR",
-        help="the campaign's own ledger directory: the child runs with PM_LEDGER_DIR set to it and a sandboxed child may "
-        "write that directory alone; required, and one of the brief's, when the launcher's dossier brief names a ledger "
-        "directory (Allowed paths, or a remote host's)",
+        help="the campaign's own ledger directory, the one the launcher's dossier brief names for this host (its "
+        "Allowed paths line, or with --host that host's Remote hosts line); required with a brief: the child runs with "
+        "PM_LEDGER_DIR set to it, and a sandboxed child may write that directory alone",
+    )
+    launch_child.add_argument(
+        "--host",
+        metavar="NAME",
+        help="launch on a remote host by its site agent: the brief's Remote hosts line for this host names the ledger "
+        "directory",
+    )
+    launch_child.add_argument(
+        "--budget-raise",
+        metavar="D<n>",
+        help="the decisions.md entry (Actor: owner) recording the owner's raise of a plan-node budget; a launch that "
+        "would pass a limit in the brief's Plan-node budgets line is refused without it, and the manifest records it",
     )
 
     wait_child = subparsers.add_parser(
@@ -476,8 +488,8 @@ def build_parser() -> argparse.ArgumentParser:
     preflight_parser.add_argument(
         "--host",
         metavar="NAME",
-        help="run on a remote host by its site agent: check the node worktree parent and results root that the "
-        "brief's Remote hosts section names for this host",
+        help="run on a remote host by its site agent: check the node worktree parent, results root and ledger "
+        "directory that the brief's Remote hosts section names for this host",
     )
 
     # Like the campaign commands, `dossier` takes a path and never a run or a
@@ -1414,6 +1426,8 @@ def _scavenge_without_token(repo: Path, run_dir: Path, state: dict) -> int:
 
 
 def _run_launch_child(args: argparse.Namespace) -> int:
+    if args.host is not None and not _HOST_NAME_RE.fullmatch(args.host):
+        raise PmError(f"--host {args.host!r} is not a host name (letters, digits, '-' and '_')")
     sandbox_policy = _sandbox_arg(args)
     outcome = campaign.launch_child(
         repo=Path(args.repo),
@@ -1429,6 +1443,8 @@ def _run_launch_child(args: argparse.Namespace) -> int:
         setup=Path(args.setup) if args.setup else None,
         sandbox=sandbox_policy,
         ledger_dir=Path(args.ledger_dir) if args.ledger_dir is not None else None,
+        host=args.host,
+        budget_raise=args.budget_raise,
     )
     for warning in outcome.sandbox_warnings:
         print(f"WARNING: {warning}")
@@ -1643,9 +1659,7 @@ def _print_leftover_processes(outcome: campaign.StopChildOutcome) -> None:
 
 
 def _run_stop_child(args: argparse.Namespace) -> int:
-    outcome = campaign.stop_child(
-        Path(args.worktree), archive=Path(args.archive) if args.archive else None, reason=args.reason
-    )
+    outcome = campaign.stop_child(Path(args.worktree), archive=Path(args.archive) if args.archive else None)
     if outcome.runs_error is not None:
         print(f"child runs: state root unavailable ({outcome.runs_error}); recorded reviewer process groups unknown")
     if outcome.reviewer_pgids:
@@ -1668,10 +1682,6 @@ def _run_stop_child(args: argparse.Namespace) -> int:
     else:
         server = f"tmux server {outcome.socket} still has sessions: {', '.join(outcome.remaining)}"
     print(f"stopped child: session={outcome.session} ({state}); {server}")
-    for run_id in outcome.closed_runs:
-        print(f"closed run {run_id}: the child never stopped it; a stop event and its ledger file record it")
-    if outcome.close_error is not None:
-        print(f"runs: not all closed ({outcome.close_error})")
     for line in outcome.sandbox_notes:
         print(line)
     if outcome.sandbox_error is not None:

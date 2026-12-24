@@ -414,20 +414,25 @@ class TestDerivePolicy(DerivationTestCase):
             for deny in self.escape_denies():
                 self.assertIn(deny, policy["filesystem"]["denyWrite"])
 
-    def test_a_campaign_ledger_directory_is_the_only_ledger_grant(self) -> None:
+    def test_a_campaign_ledger_directory_is_the_only_ledger_grant_and_the_shared_ones_are_made_and_denied(self) -> None:
         own = self.worktree.parent / "campaign-ledger"
         own.mkdir()
-        policy = self.derive(pm_inside=True, ledger_dir=own)
+        inherited = self.worktree.parent / "inherited-ledger"  # absent: made, so a Linux deny is not dropped
+        with mock.patch.dict(os.environ, {ledger.LEDGER_DIR_ENV_VAR: str(inherited)}):
+            policy = self.derive(pm_inside=True, ledger_dir=own)
+            shared = sandbox.shared_ledger_dirs()
         allow = policy["filesystem"]["allowWrite"]
         self.assertEqual(allow[-2:], [_literal(_real(own)), self.transcripts()])
         self.assertNotIn(_literal(_real(ledger.ledger_dir())), allow)
-        # The shared directories hold other campaigns' records: unreadable, unless the campaign's own lies in one.
-        denied = policy["filesystem"]["denyRead"]
-        self.assertIn(_literal(_real(ledger.default_ledger_dir())), denied)
-        self.assertNotIn(_literal(_real(own)), denied)
-        inside = self.derive(pm_inside=True, ledger_dir=ledger.default_ledger_dir() / "campaign-x")
-        self.assertNotIn(_literal(_real(ledger.default_ledger_dir())), inside["filesystem"]["denyRead"])
+        self.assertEqual(policy["filesystem"]["denyRead"], [_literal(path) for path in sorted(map(_real, shared))])
+        self.assertTrue(inherited.is_dir())
         self.assertEqual(self.derive(pm_inside=True)["filesystem"]["denyRead"], [])
+
+    def test_a_campaign_ledger_directory_overlapping_a_shared_ledger_or_the_worktree_is_refused(self) -> None:
+        for overlapping in (ledger.ledger_dir() / "campaign-x", ledger.ledger_dir().parent, self.worktree / "ledger"):
+            with self.subTest(overlapping=overlapping), self.assertRaises(PmError) as caught:
+                self.derive(pm_inside=True, ledger_dir=overlapping)
+            self.assertIn(f"the campaign's ledger directory {overlapping} is refused", str(caught.exception))
 
     def test_a_plain_checkout_gets_no_common_dir_grants_but_the_pointer_file_and_worktrees_denies(self) -> None:
         # git honours `$GIT_DIR/commondir` in a plain checkout too, so the
@@ -666,7 +671,7 @@ class TestBriefProductExclusions(unittest.TestCase):
 
 
 class TestBriefSetupAndLedger(unittest.TestCase):
-    """`sandbox.brief_setup_pin` and `sandbox.brief_ledger_dirs`, which launch-child reads from the dossier brief."""
+    """`sandbox.brief_setup_pin` and `sandbox.brief_ledger_dir`, which launch-child reads from the dossier brief."""
 
     SHA = "ab" * 32
 
@@ -679,19 +684,25 @@ class TestBriefSetupAndLedger(unittest.TestCase):
             sandbox.brief_setup_pin("## Worktree setup\n- `setup.sh` in this dossier\n")
         self.assertIn("without its pin", str(caught.exception))
 
-    def test_the_ledger_items_of_allowed_paths_and_remote_hosts_are_read_and_nothing_else(self) -> None:
+    def test_each_hosts_ledger_line_is_read_from_its_own_section_only(self) -> None:
         brief = (
-            "## Allowed paths\n- Results root: `/r`\n- Ledger directory: `/work/ledger`\n"
-            "## Remote hosts\n- mac2 ledger directory: `/mac2/ledger`\n- Ledger directory: `/work/ledger`\n"
+            "## Allowed paths\n- Results root: `/r`\n- Ledger directory: `/work/ledger`  \n"
+            "## Remote hosts\n- mac2 ledger directory: `/mac2/ledger`\n- Ledger directory: `/elsewhere`\n"
+            "## Notes\n- mac3 ledger directory: `/mac3/ledger`\n"
         )
-        self.assertEqual(sandbox.brief_ledger_dirs(brief), [Path("/work/ledger"), Path("/mac2/ledger")])
-        self.assertEqual(sandbox.brief_ledger_dirs("## Allowed paths\n- Results root: `/r`\n"), [])
+        self.assertEqual(sandbox.brief_ledger_dir(brief), Path("/work/ledger"))
+        self.assertEqual(sandbox.brief_ledger_dir(brief, "mac2"), Path("/mac2/ledger"))
+        self.assertIsNone(sandbox.brief_ledger_dir(brief, "mac3"))
+        self.assertIsNone(sandbox.brief_ledger_dir("## Notes\n- Ledger directory: `/work/ledger`\n"))
 
-    def test_a_ledger_line_that_is_not_one_absolute_path_in_backticks_is_refused(self) -> None:
-        for value in ("ledger", "`ledger`", "/work/ledger", "`/a` and `/b`"):
+    def test_a_ledger_line_that_is_not_one_absolute_path_in_backticks_alone_is_refused(self) -> None:
+        for value in ("ledger", "`ledger`", "/work/ledger", "`/a` and `/b`", "`/work/ledger`."):
             with self.subTest(value=value), self.assertRaises(PmError) as caught:
-                sandbox.brief_ledger_dirs(f"## Allowed paths\n- Ledger directory: {value}\n")
-            self.assertIn("one absolute path in backticks", str(caught.exception))
+                sandbox.brief_ledger_dir(f"## Allowed paths\n- Ledger directory: {value}\n")
+            self.assertIn("is not one absolute path in backticks", str(caught.exception))
+        with self.assertRaises(PmError) as caught:
+            sandbox.brief_ledger_dir("## Allowed paths\n- Ledger directory: `/a`\n- Ledger directory: `/b`\n")
+        self.assertIn("2 `- Ledger directory:` items", str(caught.exception))
 
 
 class TestBriefOutputDirectories(unittest.TestCase):

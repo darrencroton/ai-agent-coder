@@ -112,6 +112,20 @@ def _entry_fields(text: str, start: int) -> dict[str, str]:
     return fields
 
 
+def decision_fields(dossier: Path, decision_id: str) -> dict[str, str] | None:
+    """The fields of `decisions.md`'s `## <decision_id>: <title>` entry (`D<n>`), `At` excluded; None when
+    the file or the entry is absent. PmError when two entries carry the id, since which one governs would be a guess."""
+    path = dossier / "decisions.md"
+    try:
+        text = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PmError(f"cannot read {path}: {exc}") from exc
+    headings = list(re.finditer(rf"^## {re.escape(decision_id)}: .*$", text, re.MULTILINE))
+    if len(headings) > 1:
+        raise PmError(f"{path} has {len(headings)} entries headed {decision_id}")
+    return _entry_fields(text, headings[0].end()) if headings else None
+
+
 def set_head(dossier: Path, *, node: str, head: str) -> bool:
     """Set the `Head SHA` cell of `node`'s row in `work.md`'s `## Nodes` table.
 
@@ -371,17 +385,7 @@ def _run_state(run_dir: Path) -> tuple[str, str, int | None, int]:
         raise PmError(f"cannot read {run_dir / 'events.jsonl'}: {exc}") from exc
     stamps = [stamp for event in events if (stamp := state_mod.parse_event_ts(event.get("ts"))) is not None]
     seconds = int(round((max(stamps) - min(stamps)).total_seconds())) if stamps else None
-    status, stop = str(data["status"]), str(data.get("stop_reason"))
-    # A child the CM stopped never ran `pm stop`, so its signed state still says `active`;
-    # `stop-child` left this event, tokenless, in its place.
-    closing = [
-        event
-        for event in events
-        if isinstance(event.get("data"), dict) and event["data"].get("by") == state_mod.STOPPED_BY_STOP_CHILD
-    ]
-    if status == "active" and closing:
-        status, stop = "stopped", str(closing[-1].get("note"))
-    return status, stop, seconds, sum(attempts)
+    return str(data["status"]), str(data.get("stop_reason")), seconds, sum(attempts)
 
 
 def _diff_counts(repo: Path, diff: str) -> list[str]:

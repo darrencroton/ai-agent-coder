@@ -165,11 +165,12 @@ _EXCLUSION_PATTERN_CHARS = re.compile(r"[*?\[\]\\]")
 _ALLOWED_PATHS_SECTION = re.compile(r"^##\s+Allowed paths\s*$(.*?)(?=^##\s|\Z)", re.M | re.S | re.I)
 _OUTPUT_DIRECTORIES_ITEM = re.compile(r"^\s*[-*+]\s+Git-ignored output directories:(.*)$", re.I)
 # A brief's `## Worktree setup` section, which names `setup.sh` and its pin or `none`
-# (`brief_setup_pin`), and a ledger directory item in `## Allowed paths` (`Ledger directory:`)
-# or in `## Remote hosts` (`<host> ledger directory:`), as `brief_ledger_dirs` reads them.
+# (`brief_setup_pin`); its `## Remote hosts` section, where a remote host's ledger
+# directory item is (`brief_ledger_dir`); and the value of a ledger directory item.
 _SETUP_SECTION = re.compile(r"^##\s+Worktree setup\s*$(.*?)(?=^##\s|\Z)", re.M | re.S | re.I)
 _SETUP_NAME = "setup.sh"
-_LEDGER_ITEM = re.compile(r"^\s*[-*+]\s+(?:\S+\s+)?ledger directory:(.*)$", re.I | re.M)
+_REMOTE_HOSTS_SECTION = re.compile(r"^##\s+Remote hosts\s*$(.*?)(?=^##\s|\Z)", re.M | re.S | re.I)
+_LEDGER_VALUE = re.compile(r"\s*`([^`]+)`\s*")
 
 # `srt` processes this process started, by pid. The server outlives
 # `start_server`, so its `Popen` is kept here rather than dropped while still
@@ -626,9 +627,12 @@ def derive_policy(
     dir; then the tmux socket, `tmpdir` and, when the PM itself runs inside
     (`pm_inside`, Mode C), the ledger directory: `ledger_dir`, the
     campaign's own, when `launch-child` was given one, else `PM_LEDGER_DIR`
-    or the skill's default (`ledger.ledger_dir`), and with a campaign's own
-    the default and `PM_LEDGER_DIR` directories gain a read deny, since they
-    hold other campaigns' records. `denyWrite`, which `srt`
+    or the skill's default (`ledger.ledger_dir`). With a campaign's own, the
+    directory is checked here, where it is granted (`ledger_dir_refusals`,
+    with the worktree, the common dir, the control root and `tmpdir`), and
+    `shared_ledger_dirs` gain a read deny, since they hold other campaigns'
+    records; each is created first if absent, because the Linux launcher drops
+    a rule for a path that does not exist. `denyWrite`, which `srt`
     ranks above every grant, gains `_repository_denies` and, when the PM runs
     outside (Mode B), the state root `<git dir>/pm`. Reads gain the
     worktree, the common dir, the toolkit checkout and `extra_read`; reads
@@ -647,7 +651,7 @@ def derive_policy(
     anywhere inside fails, and that a same-named path elsewhere is denied too.
 
     PmError when a base write grant reaches into the repository (see
-    `_refuse_repository_grants`).
+    `_refuse_repository_grants`), and when `ledger_dir` is refused.
 
     On Linux (see the module docstring) a plain checkout is refused, and a
     linked worktree's ref grants are the directories holding the branch's
@@ -685,16 +689,27 @@ def derive_policy(
         ]
     allow_write += [_literal(socket_grant), _literal(_real(tmpdir))]
     ledger_denies: list[Path] = []
-    if pm_inside:
-        own_ledger = _real(ledger_dir if ledger_dir is not None else ledger.ledger_dir())
-        allow_write.append(_literal(own_ledger))
-        if ledger_dir is not None:
-            # A campaign's own ledger directory is the only one its children touch: the default one (and
-            # whatever `PM_LEDGER_DIR` names here) holds other campaigns' records, which reads would
-            # otherwise allow. A directory that is, holds or lies inside the campaign's own is no other's.
-            for other in {_real(ledger.default_ledger_dir()), _real(ledger.ledger_dir())}:
-                if other != own_ledger and own_ledger not in other.parents and other not in own_ledger.parents:
-                    ledger_denies.append(other)
+    if pm_inside and ledger_dir is None:
+        allow_write.append(_literal(_real(ledger.ledger_dir())))
+    elif pm_inside:
+        refusals = ledger_dir_refusals(
+            ledger_dir,
+            {
+                "the worktree": worktree,
+                "the common git dir": common,
+                "the control root": control_root,
+                "the temp dir": tmpdir,
+            },
+        )
+        if refusals:
+            raise PmError(f"the campaign's ledger directory {ledger_dir} is refused: {'; '.join(refusals)}")
+        allow_write.append(_literal(_real(ledger_dir)))
+        for shared in shared_ledger_dirs():
+            try:
+                shared.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise PmError(f"the shared ledger directory {shared} could not be created to deny it: {exc}") from exc
+            ledger_denies.append(_real(shared))
 
     filesystem["denyWrite"] += _repository_denies(worktree, git_dir, common, _real(control_root))
     if not pm_inside:
@@ -2171,28 +2186,85 @@ def brief_setup_pin(text: str) -> str | None:
     return pin.group(1)
 
 
-def brief_ledger_dirs(text: str) -> list[Path]:
-    """The ledger directories a brief names: its `- Ledger directory:` item
-    under `## Allowed paths` and each `- <host> ledger directory:` item under
-    `## Remote hosts`, each an absolute path in backticks. `[]` when it names
-    none (a brief from before the campaign ledger existed).
+def brief_ledger_dir(text: str, host: str | None = None) -> Path | None:
+    """The ledger directory a brief names for the Campaign Manager's host
+    (`host` None), its `- Ledger directory:` item under `## Allowed paths`, or
+    for the remote `host`, its `- <host> ledger directory:` item under
+    `## Remote hosts`; no other section is read. None when the section has no
+    such item. `campaign-preflight` and `launch-child` both read the line here.
 
-    `launch-child` takes the one it is given (`--ledger-dir`) from these, so a
-    child writes this campaign's records and no other's; PmError for an item
-    whose value is not one absolute path in backticks.
+    The value is exactly one absolute path in backticks (`~` expanded),
+    followed by nothing but whitespace: a trailing full stop or comment is
+    refused, as is a second item with the same label, so the two commands can
+    never read one line differently.
     """
-    paths: list[Path] = []
-    for item in _LEDGER_ITEM.finditer(text):
-        value = re.fullmatch(r"\s*`([^`]+)`\s*", item.group(1))
-        if value is None or not Path(value.group(1)).expanduser().is_absolute():
-            raise PmError(
-                f"the brief's ledger directory line {item.group(0).strip()!r} is not one absolute path in backticks,"
-                " such as `- Ledger directory: `/Volumes/Work/results/<campaign>/ledger``"
-            )
-        path = Path(value.group(1)).expanduser()
-        if path not in paths:
-            paths.append(path)
-    return paths
+    if host is None:
+        section, label = _ALLOWED_PATHS_SECTION.search(text), "Ledger directory"
+    else:
+        section, label = _REMOTE_HOSTS_SECTION.search(text), f"{host} ledger directory"
+    if section is None:
+        return None
+    items = re.findall(rf"^\s*[-*+]\s+{re.escape(label)}:(.*)$", section.group(1), re.I | re.M)
+    if not items:
+        return None
+    if len(items) > 1:
+        raise PmError(f"the brief has {len(items)} `- {label}:` items; it names one ledger directory there")
+    value = _LEDGER_VALUE.fullmatch(items[0])
+    path = Path(value.group(1)).expanduser() if value is not None else None
+    if path is None or not path.is_absolute():
+        raise PmError(
+            f"the brief's `- {label}:` value {items[0].strip()!r} is not one absolute path in backticks with nothing"
+            " after it, such as `/Volumes/Work/results/<campaign>/ledger`"
+        )
+    return path
+
+
+def shared_ledger_dirs() -> list[Path]:
+    """The ledger directories other campaigns' records may be in: the skill's
+    default and, when it names another, the inherited `PM_LEDGER_DIR`, made
+    absolute as `pm` would resolve it here."""
+    shared = [ledger.default_ledger_dir()]
+    inherited = Path(os.path.abspath(ledger.ledger_dir()))
+    if inherited != shared[0]:
+        shared.append(inherited)
+    return shared
+
+
+def ledger_dir_refusals(ledger_dir: Path, campaign_dirs: dict[str, Path | None]) -> list[str]:
+    """Why `ledger_dir` cannot be a campaign's ledger directory, one reason
+    each; `[]` when it can. `campaign-preflight` checks the brief's line with
+    it, and `launch-child` the directory it grants, so both refuse alike.
+
+    It must be absolute, and neither be, contain nor lie inside (judged by
+    identity, symbolic links and `/private` aliases resolved: `_relation`)
+    any of `campaign_dirs` (the caller's: the dossier, the product
+    repository, ...; a None or relative entry is skipped), nor what a write
+    grant must never reach and the shared ledgers: the toolkit checkout, the
+    tmux socket directory and `shared_ledger_dirs`, whose reads a sandboxed
+    child is denied, so the two must be disjoint. Nor may it be the
+    filesystem root or the home directory.
+    """
+    if not ledger_dir.is_absolute():
+        return [f"{ledger_dir} is not an absolute path"]
+    resolved = _real(ledger_dir)
+    refusals = [
+        f"it is {name} ({target})"
+        for target, name in ((Path("/"), "the filesystem root"), (_real(Path.home()), "the home directory"))
+        if _same(resolved, target)
+    ]
+    protected: list[tuple[str, Path | None]] = [
+        ("the toolkit checkout", toolkit_root()),
+        ("the tmux socket directory", _socket_dir()),
+        *(("a shared ledger directory", path) for path in shared_ledger_dirs()),
+        *campaign_dirs.items(),
+    ]
+    for name, target in protected:
+        if target is None or not target.is_absolute():
+            continue
+        relation = _relation(resolved, _real(target))
+        if relation:
+            refusals.append(f"it {relation} {name} ({target})")
+    return refusals
 
 
 def brief_exclusions_text(text: str) -> str | None:

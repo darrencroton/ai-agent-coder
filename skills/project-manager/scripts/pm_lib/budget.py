@@ -1,23 +1,27 @@
-"""The plan-node budget at a node launch: what `launch-child` prints about it.
+"""The plan-node budget at a node launch: what `launch-child` prints about it, and when it refuses.
 
 A campaign brief sets how many plan nodes (change and evidence nodes, the ones
 that launch a child) a campaign and each of its targets may use. The Campaign
 Manager (CM) is to hold them (`campaign-mode.md` *Budgets*), and the record it
 holds them from is its own `work.md`, which can go stale. The count here
 reads the facts instead: a plan node exists once its node branch
-`campaign/<id>/<node>` does, whatever `work.md` says.
+`campaign/<id>/<node>` does, here or on a remote, whatever `work.md` says.
 
 The numbers are the brief's `- Plan-node budgets:` line, `campaign <N>`
 followed by `<target> <n>` entries separated by `;`, and a node's target is
-the first word of its `Target` cell in `work.md`'s Nodes table. The check only
-reports: a budget the owner raised mid-campaign is recorded in `decisions.md`
-and not in the frozen brief, so a refusal here could be wrong, while a line
-and a warning before the launch that reaches a limit cannot be.
+the first word of its `Target` cell in `work.md`'s Nodes table. A launch that
+reaches a limit is warned; one that would pass a limit is refused unless it
+names the owner's raise (`launch-child --budget-raise D<n>`), a `decisions.md`
+entry whose `Actor` is `owner`, because a raise is recorded there and not in
+the frozen brief. That check is evidence-checked: it reads the record the CM
+keeps, not who wrote it, and whether the raise covers this count is the
+CM's judgement.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import PmError
@@ -28,6 +32,17 @@ _BUDGETS_ITEM = re.compile(r"^\s*[-*+]\s+Plan-node budgets:(.*)$", re.I | re.M)
 _ENTRY = re.compile(r"\s*([\w.-]+)\s+(\d+)\s*")
 _TARGET_WORD = re.compile(r"[\w.-]+")
 _CAMPAIGN = "campaign"
+# A decision's id as `decisions.md` heads it (`dossier.add_decision`).
+_RAISE_ID = re.compile(r"D[1-9]\d*")
+
+
+@dataclass(frozen=True)
+class LaunchBudget:
+    """What `launch_budget` found: the lines `launch-child` prints, and the limits this launch would pass
+    (`campaign-wide` or a target's name), each a refusal unless the owner's raise is named."""
+
+    lines: list[str] = field(default_factory=list)
+    exceeded: list[str] = field(default_factory=list)
 
 
 def brief_plan_budgets(text: str) -> dict[str, int] | None:
@@ -52,45 +67,77 @@ def brief_plan_budgets(text: str) -> dict[str, int] | None:
     return limits
 
 
-def launch_budget_lines(*, repo: Path, branch: str, brief_text: str, work: Path) -> list[str]:
-    """The budget lines for launching `branch`: one per limit the node counts against, `WARNING:` when this
-    launch reaches or passes it; empty when the brief (`brief_text`) sets no plan-node budgets or the branch
-    is not `campaign/<id>/<node>`.
+def check_owner_raise(dossier: Path, raise_id: str) -> None:
+    """PmError unless `raise_id` names a `decisions.md` entry of `dossier` whose `Actor` is `owner`."""
+    if not _RAISE_ID.fullmatch(raise_id):
+        raise PmError(f"--budget-raise {raise_id!r} is not a decision id such as D17")
+    fields = dossier_mod.decision_fields(dossier, raise_id)
+    if fields is None:
+        raise PmError(f"--budget-raise {raise_id}: {dossier / 'decisions.md'} has no entry headed `## {raise_id}:`")
+    if fields.get("Actor") != "owner":
+        raise PmError(
+            f"--budget-raise {raise_id}: that decision's Actor is {fields.get('Actor')!r}, not owner; only the owner "
+            "raises a budget"
+        )
 
-    Counted from `repo`'s branches `campaign/<id>/*`, this launch included. A target's count is those nodes
-    whose row in `work` (the dossier's `work.md`) names the target; a node with no row counts against the campaign only, and the line
-    says so rather than guess.
+
+def launched_nodes(repo: Path, prefix: str) -> set[str]:
+    """The node ids of `repo`'s branches `<prefix>/<node>` (`prefix` being `campaign/<id>`), local and every
+    remote's, so a node launched on another host and fetched here is counted once."""
+    pattern = re.compile(rf"refs/(?:heads|remotes/[^/]+)/{re.escape(prefix)}/([^/]+)")
+    refs = git_ops.git(repo, "for-each-ref", "--format=%(refname)", f"refs/heads/{prefix}/", "refs/remotes/")
+    return {match.group(1) for ref in refs.splitlines() if (match := pattern.fullmatch(ref))}
+
+
+def launch_budget(*, repo: Path, branch: str, brief_text: str, work: Path) -> LaunchBudget:
+    """The budget for launching `branch`: one line per limit the node counts against, `WARNING:` when this
+    launch reaches it, and the limits it would pass; empty when the brief (`brief_text`) sets no plan-node
+    budgets or the branch is not `campaign/<id>/<node>`.
+
+    Counted from `launched_nodes`, this launch included. A target's count is those nodes whose row in
+    `work` (the dossier's `work.md`) names the target. A launched node with no row, or no Target, cannot
+    be placed, so the target's count is then a lower bound and the line names those nodes; a refusal is
+    decided on that lower bound, so it never refuses a launch within the limit, and can miss an excess
+    the unplaced nodes hide. A launching node with no Target counts against the campaign only.
     """
     limits = brief_plan_budgets(brief_text)
     prefix, _, node = branch.rpartition("/") if branch.count("/") == 2 else ("", "", "")
     if limits is None or not prefix.startswith("campaign/"):
-        return []
-    launched = {
-        name.removeprefix(f"{prefix}/")
-        for name in git_ops.git(repo, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}/").splitlines()
-    }
-    launched.add(node)
-    lines = [_line(f"the campaign: plan node {len(launched)}", limits.get(_CAMPAIGN), len(launched), "campaign-wide")]
+        return LaunchBudget()
+    launched = launched_nodes(repo, prefix) | {node}
+    exceeded: list[str] = []
+    lines = [
+        _line(
+            f"the campaign: plan node {len(launched)}", limits.get(_CAMPAIGN), len(launched), "campaign-wide", exceeded
+        )
+    ]
     try:
         rows = dossier_mod.node_rows(work)
     except PmError as exc:
-        return [*lines, f"budget: per-target counts not made ({exc})"]
+        return LaunchBudget([*lines, f"budget: per-target counts not made ({exc})"], exceeded)
     targets = {row["Id"]: (_TARGET_WORD.match(row.get("Target", "")) or [""])[0] for row in rows}
     target = targets.get(node, "")
     if not target:
-        return [*lines, f"budget: {node} has no Target in work.md's Nodes table, so no per-target count was made"]
+        lines.append(f"budget: {node} has no Target in work.md's Nodes table, so no per-target count was made")
+        return LaunchBudget(lines, exceeded)
     used = sum(1 for other in launched if targets.get(other) == target)
-    return [*lines, _line(f"target {target}: plan node {used}", limits.get(target), used, target)]
+    line = _line(f"target {target}: plan node {used}", limits.get(target), used, target, exceeded)
+    unplaced = sorted(other for other in launched if not targets.get(other))
+    if unplaced:
+        line += (
+            f" (a lower bound: {len(unplaced)} launched node(s) have no Target in work.md's Nodes table: "
+            f"{', '.join(unplaced)}; a refusal is decided on this lower bound)"
+        )
+    return LaunchBudget([*lines, line], exceeded)
 
 
-def _line(what: str, limit: int | None, used: int, which: str) -> str:
+def _line(what: str, limit: int | None, used: int, which: str, exceeded: list[str]) -> str:
+    """The line for one limit; appends `which` to `exceeded` when `used` passes it."""
     if limit is None:
         return f"budget: {what} (the brief sets no {which} limit)"
     if used > limit:
-        return (
-            f"WARNING: budget: {what} of {limit} exceeds the brief's {which} limit; an owner's raise is in "
-            "decisions.md, not the brief: bring it to the owner now if none is recorded"
-        )
+        exceeded.append(which)
+        return f"WARNING: budget: {what} of {limit} exceeds the brief's {which} limit"
     if used == limit:
         return f"WARNING: budget: {what} of {limit} reaches the brief's {which} limit; the next plan node exceeds it"
     return f"budget: {what} of {limit}"

@@ -243,6 +243,8 @@ class TestCampaignParsers(unittest.TestCase):
             "--setup",
             "--sandbox",
             "--ledger-dir",
+            "--host",
+            "--budget-raise",
         },
         "wait-child": {"--worktree", "--wait", "--seen-marker"},
         "answer-child": {"--worktree", "--text", "--redeliver", "--follow-up", "--note"},
@@ -794,36 +796,6 @@ def _ps_row(pid: int, ppid: int, command: str, started: str = "Tue Dec 15 19:40:
     return f"{pid} {ppid} {started} {command}"
 
 
-class TestCloseStoppedRuns(CampaignTestCase):
-    """A child `stop-child` killed never stopped its run: the run is closed in its events and its ledger file."""
-
-    def test_an_active_run_gets_stop_events_and_a_stopped_ledger_row_once(self) -> None:
-        _state, _token, run_dir = self.make_run(plan_path=self.write_plan())
-        developer = {"developer": {"tool": "fake", "model": None, "effort": None, "model_tag": None}}
-        state_mod.append_event(run_dir, "launch", slice_id="Slice 1", data=developer)
-        ledger_dir = self.repo.parent / "campaign-ledger"
-        manifest = {"ledger_dir": str(ledger_dir)}
-        self.assertEqual(campaign.close_stopped_runs(self.repo, manifest, "reboot"), ([run_dir.name], None))
-        kinds = [(event["kind"], event["slice"]) for event in state_mod.read_events(run_dir)]
-        self.assertEqual(kinds, [("launch", "Slice 1"), ("stop", "Slice 1"), ("stop", None)])
-        payload = json.loads((ledger_dir / ledger.host_name() / f"{run_dir.name}.json").read_bytes())
-        self.assertEqual([(row["slice_id"], row["outcome"]) for row in payload["rows"]], [("Slice 1", "stopped")])
-        self.assertEqual(campaign.close_stopped_runs(self.repo, manifest, "reboot"), ([], None))
-        self.assertEqual(len(state_mod.read_events(run_dir)), 3)
-
-    def test_a_run_that_is_not_active_or_cannot_be_read_is_left_alone_and_the_rest_are_still_closed(self) -> None:
-        root = state_mod.state_root(self.repo)
-        (root / "run-torn").mkdir(parents=True)
-        (root / "run-torn" / "run.json").write_text("{torn", encoding="utf-8")
-        (root / "run-done").mkdir()
-        (root / "run-done" / "run.json").write_text('{"status": "complete"}', encoding="utf-8")
-        _state, _token, run_dir = self.make_run(plan_path=self.write_plan())
-        closed, error = campaign.close_stopped_runs(self.repo, {}, "")
-        self.assertEqual(closed, [run_dir.name])
-        self.assertIn("run-torn", error)
-        self.assertNotIn("run-done", error)
-
-
 class TestFindLeftoverProcesses(unittest.TestCase):
     """The scan of the process table `stop-child` makes for what outlived its child."""
 
@@ -1283,10 +1255,14 @@ class TestChildLifecycle(CampaignTestCase):
 class SandboxLaunchTestCase(CampaignTestCase):
     """A dossier holding `brief.md` and `sandbox.json`, with the launcher
     under `nodes/n1/` (the dossier is a git repository, and the brief at its
-    root governs the launcher), and an idle fake child."""
+    root governs the launcher), and an idle fake child. Every brief a test
+    writes names `self.ledger` (`ledger_section`), and `launch_argv` passes
+    it as `--ledger-dir` whenever a brief exists."""
 
     def setUp(self) -> None:
         super().setUp()
+        self.ledger = self.repo.parent / "campaign-ledger"
+        self.ledger_section = f"## Allowed paths\n- Ledger directory: `{self.ledger}`\n"
         self.dossier = self.repo.parent / "dossier"
         (self.dossier / "nodes" / "n1").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(self.dossier)], check=True)
@@ -1295,6 +1271,10 @@ class SandboxLaunchTestCase(CampaignTestCase):
         self.commit_dossier()
         self.policy = write_base_policy(self.dossier / "sandbox.json", readable=self.repo.parent)
         self.harness = write_fake_harness(self.repo.parent / "fake-child.sh", "echo FAKE_HARNESS_READY\nexec cat -")
+
+    def launch_argv(self, harness: Path, *, branch: str = "node-1", socket: str | None = CHILD_SOCKET) -> list[str]:
+        argv = super().launch_argv(harness, branch=branch, socket=socket)
+        return argv + ["--ledger-dir", str(self.ledger)] if (self.dossier / "brief.md").is_file() else argv
 
     def commit_dossier(self) -> str:
         """Commit everything in the dossier (a launch refuses an uncommitted node directory); its HEAD."""
@@ -1305,7 +1285,7 @@ class SandboxLaunchTestCase(CampaignTestCase):
 
     def write_brief(self, section: str | None) -> Path:
         """`brief.md` in the dossier, with `section` as its `## Sandbox` body (none when None)."""
-        text = "# Brief: t\n\n## Worktree setup\n- none\n"
+        text = f"# Brief: t\n\n{self.ledger_section}\n## Worktree setup\n- none\n"
         if section is not None:
             text += f"\n## Sandbox\n{section}\n"
         text += "\n## Budgets\n- max_parallel: 1\n"
@@ -1423,8 +1403,9 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
                 self.assertIsNone(launch.control_dir)
                 self.assertIn(f"watch: tmux -L {CHILD_SOCKET} attach -t {launch.session}", out)
 
-    def write_campaign_brief(self, *, setup: str = "- none", ledger: str = "", budgets: str = "") -> Path:
-        text = f"# Brief: t\n\n## Allowed paths\n- Results root: `/r`\n{ledger}\n## Worktree setup\n{setup}\n"
+    def write_campaign_brief(self, *, setup: str = "- none", ledger: str | None = None, budgets: str = "") -> Path:
+        ledger = self.ledger_section if ledger is None else ledger
+        text = f"# Brief: t\n\n{ledger}\n## Worktree setup\n{setup}\n"
         text += f"\n## Budgets\n{budgets}- max_parallel: 1\n"
         path = self.dossier / "brief.md"
         path.write_text(text, encoding="utf-8")
@@ -1441,51 +1422,96 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
         self.assert_refused(self.launch_argv(self.harness) + ["--setup", str(other)], "pins", "pinned script")
 
     @unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server")
-    def test_the_pinned_setup_script_launches(self) -> None:
+    def test_the_pinned_bytes_run_even_when_the_script_is_replaced_after_the_check(self) -> None:
         script = self.dossier / "setup.sh"
-        script.write_text("echo scaffolding\n", encoding="utf-8")
+        script.write_text("printf pinned > .pm/ran\n", encoding="utf-8")
         pin = hashlib.sha256(script.read_bytes()).hexdigest()
         self.write_campaign_brief(setup=f"- `setup.sh` in this dossier, SHA-256 `{pin}`")
-        with mock.patch.object(campaign, "_start_child_session") as start:
+
+        def replace_script(*_args: object, **_kwargs: object) -> None:
+            script.write_text("printf replaced > .pm/ran\n", encoding="utf-8")
+
+        with (
+            mock.patch.object(campaign, "apply_exclusions", side_effect=replace_script),
+            mock.patch.object(campaign, "_start_child_session") as start,
+        ):
             code, out, err = self.run_cli(self.launch_argv(self.harness) + ["--setup", str(script)])
         self.assertEqual(code, 0, out + err)
         self.assertEqual(start.call_args.args[0].setup, script.resolve())
+        self.assertEqual((self.worktree.resolve() / ".pm" / "ran").read_text(encoding="utf-8"), "pinned")
 
-    def test_a_brief_naming_a_ledger_directory_refuses_a_launch_without_it_or_with_another(self) -> None:
-        own = self.repo.parent / "campaign-ledger"
-        self.write_campaign_brief(ledger=f"- Ledger directory: `{own}`\n")
-        self.assert_refused(self.launch_argv(self.harness), f"names the ledger directory {own}", "--ledger-dir")
-        elsewhere = self.repo.parent / "shared-ledger"
-        self.assert_refused(
-            self.launch_argv(self.harness) + ["--ledger-dir", str(elsewhere)], "--ledger-dir", f"not {elsewhere}"
+    def test_a_brief_without_this_hosts_ledger_directory_or_a_launch_naming_another_is_refused(self) -> None:
+        self.write_campaign_brief(ledger="## Allowed paths\n- Results root: `/r`\n")
+        self.assert_refused(self.launch_argv(self.harness), "names no `- Ledger directory:`")
+        remote = self.repo.parent / "siteb-ledger"
+        self.write_campaign_brief(
+            ledger=self.ledger_section + f"\n## Remote hosts\n- siteb ledger directory: `{remote}`\n"
         )
-        self.assertFalse(elsewhere.exists())
-        self.assert_refused(self.launch_argv(self.harness) + ["--ledger-dir", "relative"], "not an absolute path")
+        argv = CampaignTestCase.launch_argv(self, self.harness)
+        self.assert_refused(argv, f"names the ledger directory {self.ledger} for this host", "--ledger-dir set to it")
+        # A remote host's line binds to that host alone, and the CM's line to the CM's host.
+        self.assert_refused(argv + ["--ledger-dir", str(remote)], f"not {remote}")
+        self.assert_refused(argv + ["--ledger-dir", str(self.ledger), "--host", "siteb"], "for host siteb")
+        self.assertFalse(remote.exists())
+
+    def test_a_ledger_directory_overlapping_a_shared_ledger_or_the_campaign_is_refused(self) -> None:
+        shared = sandbox.shared_ledger_dirs()[-1]
+        for label, own in (("inside a shared ledger", shared / "campaign"), ("holding the dossier", self.repo.parent)):
+            with self.subTest(label):
+                self.write_campaign_brief(ledger=f"## Allowed paths\n- Ledger directory: `{own}`\n")
+                argv = CampaignTestCase.launch_argv(self, self.harness) + ["--ledger-dir", str(own)]
+                self.assert_refused(argv, f"the campaign's ledger directory {own} is refused")
+        self.assertFalse((shared / "campaign").exists())
+
+    def test_a_launch_flag_needing_a_brief_is_refused_without_one(self) -> None:
+        for flag, value in (("--ledger-dir", str(self.ledger)), ("--host", "siteb"), ("--budget-raise", "D1")):
+            with self.subTest(flag):
+                self.assert_refused(self.launch_argv(self.harness) + [flag, value], f"{flag} is given")
 
     @unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server")
     def test_the_named_ledger_directory_is_made_and_given_to_the_child(self) -> None:
-        own = self.repo.parent / "campaign-ledger"
-        self.write_campaign_brief(ledger=f"- Ledger directory: `{own}`\n")
+        self.write_campaign_brief()
         with mock.patch.object(campaign, "_start_child_session") as start:
-            code, out, err = self.run_cli(self.launch_argv(self.harness) + ["--ledger-dir", str(own)])
+            code, out, err = self.run_cli(self.launch_argv(self.harness))
         self.assertEqual(code, 0, out + err)
-        self.assertEqual(start.call_args.args[0].ledger_dir, own)
-        self.assertTrue(own.is_dir())
+        self.assertEqual(start.call_args.args[0].ledger_dir, self.ledger)
+        self.assertTrue(self.ledger.is_dir())
 
-    @unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server")
-    def test_the_budget_lines_count_launched_node_branches_and_warn_at_each_limit(self) -> None:
+    def write_budgeted_campaign(self) -> None:
+        """Nodes n0 (T1) and node-1 (T1) in work.md, n0 launched."""
         (self.dossier / "work.md").write_text(
             "# Work\n\n## Nodes\n| Id | Kind | Target |\n|---|---|---|\n"
             "| n0 | evidence | T1 (the probe) |\n| node-1 | change | T1 |\n",
             encoding="utf-8",
         )
-        self.write_campaign_brief(budgets="- Plan-node budgets: campaign 5; T1 2\n")
         self._git("branch", "campaign/t/n0", "HEAD")
+
+    @unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server")
+    def test_the_budget_lines_count_launched_node_branches_and_warn_at_a_limit(self) -> None:
+        self.write_budgeted_campaign()
+        self.write_campaign_brief(budgets="- Plan-node budgets: campaign 5; T1 2\n")
         with mock.patch.object(campaign, "_start_child_session"):
             code, out, err = self.run_cli(self.launch_argv(self.harness, branch="campaign/t/node-1"))
         self.assertEqual(code, 0, out + err)
         self.assertIn("budget: the campaign: plan node 2 of 5\n", out)
         self.assertIn("\nWARNING: budget: target T1: plan node 2 of 2 reaches the brief's T1 limit", out)
+
+    @unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server")
+    def test_a_launch_past_a_limit_is_refused_unless_it_names_the_owners_raise(self) -> None:
+        self.write_budgeted_campaign()
+        self.write_campaign_brief(budgets="- Plan-node budgets: campaign 1; T1 2\n")
+        (self.dossier / "decisions.md").write_text(
+            "## D1: CM view\n- Actor: CM\n\n## D2: campaign budget raised to 4\n- Actor: owner\n", encoding="utf-8"
+        )
+        argv = self.launch_argv(self.harness, branch="campaign/t/node-1")
+        self.assert_refused(argv, "would pass the brief's plan-node limit (campaign-wide)", "--budget-raise D<n>")
+        self.assert_refused(argv + ["--budget-raise", "D1"], "Actor is 'CM', not owner")
+        self.assert_refused(argv + ["--budget-raise", "D3"], "has no entry headed `## D3:`")
+        with mock.patch.object(campaign, "_start_child_session") as start:
+            code, out, err = self.run_cli(argv + ["--budget-raise", "D2"])
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(start.call_args.args[0].budget_raise, "D2")
+        self.assertIn("budget: the owner's raise D2 (decisions.md) is recorded in the manifest", out)
 
 
 @unittest.skipUnless(_HAS_TMUX, "tmux is required to drive a real child session")
@@ -1618,7 +1644,7 @@ class TestLaunchChildProductExclusions(SandboxLaunchTestCase):
         self._git("add", "secret")
         self._git("commit", "-q", "-m", "owner's private notes")
         (self.dossier / "brief.md").write_text(
-            "# Brief: t\n\n## Worktree setup\n- none\n\n## Exclusions\n- product: `secret/`\n- ~/Obsidian\n",
+            f"# Brief: t\n\n{self.ledger_section}\n## Worktree setup\n- none\n\n## Exclusions\n- product: `secret/`\n- ~/Obsidian\n",
             encoding="utf-8",
         )
         self.commit_dossier()
@@ -1665,7 +1691,7 @@ class TestStopChildArchive(SandboxLaunchTestCase):
         self._git("add", ".gitignore")
         self._git("commit", "-q", "-m", "ignore output")
         (self.dossier / "brief.md").write_text(
-            "# Brief: t\n\n## Allowed paths\n- README.md\n- Git-ignored output directories: `output/`\n",
+            f"# Brief: t\n\n{self.ledger_section}- README.md\n- Git-ignored output directories: `output/`\n",
             encoding="utf-8",
         )
         self.commit_dossier()
@@ -2154,6 +2180,37 @@ class TestSandboxLaunchHostRefusals(SandboxLaunchTestCase):
         self.assertEqual(start.call_args.args[0].command.split()[-1], "--no-daemon")
 
 
+@unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server")
+class TestLaunchWiresTheLedger(SandboxLaunchTestCase):
+    """A sandboxed launch with only the server's and the session's start patched: the campaign's ledger
+    directory reaches the derived policy, the child's environment and the manifest."""
+
+    def test_the_ledger_directory_reaches_the_policy_the_child_and_the_manifest(self) -> None:
+        self.write_brief(None)
+        self.clean_sandbox_dirs(CHILD_SOCKET)
+        derive = mock.Mock(wraps=sandbox.derive_policy)
+        with (
+            self.without_srt(),
+            mock.patch.object(campaign.sandbox_mod, "derive_policy", derive),
+            mock.patch.object(campaign.sandbox_mod, "start_server", return_value=(1, 2)),
+            mock.patch.object(campaign.sandbox_mod, "verify_server"),
+            mock.patch.object(campaign.sessions, "start_session_via_server") as start_session,
+            mock.patch.object(campaign.sessions, "set_server_environment"),
+            mock.patch.object(campaign.sessions, "wait_until_ready"),
+            mock.patch.object(campaign.sessions, "send_prompt"),
+        ):
+            code, out, err = self.run_cli(self.launch_argv(self.harness) + ["--sandbox", str(self.policy)])
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(derive.call_args.kwargs["ledger_dir"], self.ledger)
+        policy = json.loads((self.control_dir(CHILD_SOCKET) / "policy.json").read_text(encoding="utf-8"))
+        self.assertIn({"path": os.path.realpath(self.ledger), "literal": True}, policy["filesystem"]["allowWrite"])
+        for shared in sandbox.shared_ledger_dirs():
+            self.assertIn({"path": os.path.realpath(shared), "literal": True}, policy["filesystem"]["denyRead"])
+        env = start_session.call_args.args[4]
+        self.assertEqual(env[ledger.LEDGER_DIR_ENV_VAR], str(self.ledger))
+        self.assertEqual(campaign.load_manifest(self.worktree.resolve())["ledger_dir"], str(self.ledger))
+
+
 @unittest.skipUnless(_HAS_TMUX, "tmux is required to host the marked server")
 class TestStopChildSandboxTeardown(SandboxLaunchTestCase):
     """stop-child's sandbox teardown outcomes on a marked plain server
@@ -2481,6 +2538,34 @@ class TestSandboxedChild(SandboxLaunchTestCase):
         self.assertFalse(self.tmpdir.exists())
         self.assertFalse(self.control.exists())
 
+    def test_the_child_writes_its_campaign_ledger_and_cannot_read_the_shared_ones(self) -> None:
+        self.write_brief(None)
+        sentinel = Path(sandbox.shared_ledger_dirs()[-1]) / "other-campaign.json"
+        sentinel.write_text("{}\n", encoding="utf-8")
+        self.addCleanup(sentinel.unlink)
+        default = ledger.default_ledger_dir()
+        probes = self.worktree_real / ".pm" / "ledger-probes.txt"
+        script = "\n".join(
+            [
+                "echo FAKE_HARNESS_READY",
+                f'ls "{default}" >/dev/null 2>&1; echo "default_rc=$?" >> "{probes}"',
+                f'cat "{sentinel}" >/dev/null 2>&1; echo "inherited_rc=$?" >> "{probes}"',
+                f'touch "$PM_LEDGER_DIR/probe" 2>/dev/null; echo "own_rc=$?" >> "{probes}"',
+                f'echo "env=$PM_LEDGER_DIR" >> "{probes}"',
+                "exec cat -",
+            ]
+        )
+        harness = write_fake_harness(self.repo.parent / "fake-child.sh", script)
+        code, out, err = self.run_cli(self.sandbox_argv(harness))
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(self._wait_for(lambda: probes.is_file() and "env=" in probes.read_text(encoding="utf-8")))
+        found = dict(line.split("=", 1) for line in probes.read_text(encoding="utf-8").splitlines())
+        self.assertNotEqual(found["default_rc"], "0", "the default ledger directory is denied")
+        self.assertNotEqual(found["inherited_rc"], "0", "the inherited PM_LEDGER_DIR is denied")
+        self.assertEqual(found["own_rc"], "0")
+        self.assertEqual(found["env"], str(self.ledger))
+        self.assertTrue((self.ledger / "probe").is_file())
+
     def test_a_sandboxed_launch_confines_the_child_and_stop_child_tears_it_down(self) -> None:
         # The brief pins the policy, so the launch also shows a matching pin is
         # accepted, and excludes a product path, which the policy must deny.
@@ -2511,12 +2596,14 @@ class TestSandboxedChild(SandboxLaunchTestCase):
         self.assertIn(
             {"path": str(self.prompt_file.resolve().parent), "literal": True}, policy["filesystem"]["allowRead"]
         )
-        self.assertEqual(policy["filesystem"]["denyRead"], ["/**/secret"])
+        shared = [{"path": os.path.realpath(path), "literal": True} for path in sandbox.shared_ledger_dirs()]
+        self.assertEqual(policy["filesystem"]["denyRead"], ["/**/secret", *sorted(shared, key=lambda e: e["path"])])
         record = sandbox.read_record(self.control)
         self.assertEqual(record["worktree"], str(worktree))
         manifest = json.loads(campaign.manifest_path(worktree).read_text(encoding="utf-8"))
         self.assertEqual(
-            list(manifest), [*campaign._MANIFEST_FIELDS, "dossier_commit", "node_dir", "exclusions", "sandbox"]
+            list(manifest),
+            [*campaign._MANIFEST_FIELDS, "dossier_commit", "node_dir", "exclusions", "ledger_dir", "sandbox"],
         )
         self.assertEqual(manifest["exclusions"], ["secret"])
         block = manifest["sandbox"]
