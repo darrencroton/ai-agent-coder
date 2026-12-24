@@ -51,6 +51,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
@@ -631,6 +632,10 @@ def _check_launch_preconditions(
                 f"`{pin}`; launch with the pinned policy"
             )
         sandbox = sandbox.resolve()
+        if ledger_dir is not None:
+            # On Linux the shared ledgers' denies need the directories to exist: made, or refused, before
+            # anything of the launch is created.
+            sandbox_mod.prepare_shared_ledger_dirs()
     # `is not None`, not truthiness: an explicit blank override is refused as
     # a blank command below rather than silently replaced by the composed one.
     if harness_command is None and harness not in profiles.SUPPORTED_HARNESSES:
@@ -741,8 +746,7 @@ def _campaign_ledger_dir(
     """The campaign's ledger directory for a launch under `brief`: `given` (`--ledger-dir`), which must be
     `named`, the brief's line for `host` (`sandbox.brief_ledger_dir`), and pass `sandbox.ledger_dir_refusals`
     against the dossier, the product repository and the node worktree (the brief's node worktree parent and
-    results root are `campaign-preflight`'s to check); on Linux the shared ledger directories must exist or be
-    made (`sandbox.prepare_shared_ledger_dirs`). PmError otherwise, before anything is created."""
+    results root are `campaign-preflight`'s to check). PmError otherwise, before anything is created."""
     label = "Ledger directory" if host is None else f"{host} ledger directory"
     if named is None:
         raise PmError(
@@ -767,7 +771,6 @@ def _campaign_ledger_dir(
     )
     if refusals:
         raise PmError(f"the campaign's ledger directory {named} is refused: {'; '.join(refusals)}")
-    sandbox_mod.prepare_shared_ledger_dirs()
     return named
 
 
@@ -941,25 +944,31 @@ def run_setup_script(script: Path, content: bytes, worktree: Path, *, log: Path,
     will do.
 
     What runs is `content`, the bytes the caller read and hashed, never
-    `script` read again: `sh -c <content> <script>`, so a replacement of
-    `script` after its pin was checked cannot run, `$0` names `script` and
-    stdin is inherited. Content that is not UTF-8 text or holds a NUL byte
-    (which no command-line argument can carry) is refused."""
+    `script` read again: they go to an anonymous temporary file (unlinked at
+    creation, readable by this user alone) passed to `sh` as an open
+    descriptor, and `sh -c '. /dev/fd/<n>' <script>` reads them there, so a
+    replacement of `script` after its pin was checked cannot run, `$0` names
+    `script`, stdin is inherited, no size limit applies, and the script's text
+    is in no process's arguments."""
     env = sessions.seat_environ()
     try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise PmError(f"worktree setup {script} is not UTF-8 text ({exc}); {left_behind}") from exc
-    if "\0" in text:
-        raise PmError(f"worktree setup {script} holds a NUL byte, which sh -c cannot be given; {left_behind}")
+        copy = tempfile.TemporaryFile()
+        copy.write(content)
+        copy.flush()
+        copy.seek(0)
+    except OSError as exc:
+        raise PmError(f"worktree setup {script} could not be prepared to run ({exc}); {left_behind}") from exc
     try:
         handle = log.open("w", encoding="utf-8")
     except OSError as exc:
+        copy.close()
         raise PmError(f"worktree setup log could not be opened at {log} ({exc}); {left_behind}") from exc
-    with handle:
+    with handle, copy:
+        descriptor = copy.fileno()
         try:
             process = subprocess.Popen(
-                ["sh", "-c", text, str(script)],
+                ["sh", "-c", f". /dev/fd/{descriptor}", str(script)],
+                pass_fds=(descriptor,),
                 cwd=worktree,
                 env=env,
                 stdout=handle,

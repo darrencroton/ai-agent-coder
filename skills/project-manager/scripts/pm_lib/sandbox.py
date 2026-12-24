@@ -2230,15 +2230,18 @@ def shared_ledger_dirs() -> list[Path]:
     return shared
 
 
+def missing_shared_ledger_dirs() -> list[Path]:
+    """On Linux, the `shared_ledger_dirs` that do not exist: the Linux launcher
+    drops a deny rule naming a path that does not exist, so a directory
+    another campaign made later would be readable to a sandboxed child.
+    Elsewhere `[]`: a deny of a missing path holds."""
+    return [shared for shared in shared_ledger_dirs() if not shared.is_dir()] if _linux() else []
+
+
 def prepare_shared_ledger_dirs() -> None:
-    """On Linux, create each of `shared_ledger_dirs` that is absent: the Linux
-    launcher drops a deny rule naming a path that does not exist, so a
-    directory another campaign made later would be readable. Elsewhere
-    nothing: a deny of a missing path holds. PmError, saying what to do, when
-    one cannot be created."""
-    if not _linux():
-        return
-    for shared in shared_ledger_dirs():
+    """Create each of `missing_shared_ledger_dirs`, for a sandboxed launch on
+    Linux; PmError, saying what to do, when one cannot be created."""
+    for shared in missing_shared_ledger_dirs():
         try:
             shared.mkdir(parents=True, exist_ok=True)
         except OSError as exc:

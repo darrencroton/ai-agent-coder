@@ -874,10 +874,10 @@ def campaign_preflight(
             else:
                 ok(name)
             directory("ledger directory", ledger_dir)
-            try:
-                sandbox.prepare_shared_ledger_dirs()
-            except PmError as exc:
-                fail("the shared ledger directories a sandboxed child is denied exist", str(exc))
+            # A sandboxed child is denied the shared ledgers, and on Linux that deny needs them to exist.
+            if sandbox_pinned:
+                for shared in sandbox.missing_shared_ledger_dirs():
+                    directory("shared ledger directory", shared)
 
     # The plan-node budgets `launch-child` reports against (budget.py).
     try:

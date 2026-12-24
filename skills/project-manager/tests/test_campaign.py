@@ -1424,7 +1424,13 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
     @unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server")
     def test_the_pinned_bytes_run_even_when_the_script_is_replaced_after_the_check(self) -> None:
         script = self.dossier / "setup.sh"
-        script.write_text("printf pinned > .pm/ran\nprintf '%s' \"$0\" > .pm/zero\n", encoding="utf-8")
+        # Past any one argument's size limit, which the script's text never travels in.
+        script.write_text(
+            "printf pinned > .pm/ran\nprintf '%s' \"$0\" > .pm/zero\nps -o args= -p $$ > .pm/args\n#"
+            + "x" * 300_000
+            + "\n",
+            encoding="utf-8",
+        )
         pin = hashlib.sha256(script.read_bytes()).hexdigest()
         self.write_campaign_brief(setup=f"- `setup.sh` in this dossier, SHA-256 `{pin}`")
 
@@ -1440,6 +1446,9 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
         self.assertEqual(start.call_args.args[0].setup, script.resolve())
         self.assertEqual((self.worktree.resolve() / ".pm" / "ran").read_text(encoding="utf-8"), "pinned")
         self.assertEqual((self.worktree.resolve() / ".pm" / "zero").read_text(encoding="utf-8"), str(script.resolve()))
+        args = (self.worktree.resolve() / ".pm" / "args").read_text(encoding="utf-8")
+        self.assertIn(". /dev/fd/", args)
+        self.assertNotIn("printf", args)
 
     def test_a_brief_without_this_hosts_ledger_directory_or_a_launch_naming_another_is_refused(self) -> None:
         self.write_campaign_brief(ledger="## Allowed paths\n- Results root: `/r`\n")
@@ -2555,7 +2564,10 @@ class TestSandboxedChild(SandboxLaunchTestCase):
 
     def test_the_child_writes_its_campaign_ledger_and_cannot_read_the_shared_ones(self) -> None:
         # A sentinel in each shared directory: on Linux a denied directory is an empty mount, so only reading a
-        # file known to be there shows the deny.
+        # file known to be there shows the deny. The default ledger is the fixture's, not the toolkit's own.
+        patcher = mock.patch.object(ledger, "default_ledger_dir", return_value=self.repo.parent / "default-ledger")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.write_brief(None)
         secret = f"other campaign {os.getpid()}"
         sentinels = [path / f"pm-test-sentinel-{os.getpid()}.json" for path in sandbox.shared_ledger_dirs()]

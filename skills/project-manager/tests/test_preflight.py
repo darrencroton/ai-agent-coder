@@ -607,6 +607,17 @@ class TestPreflightSandbox(PreflightTestCase):
         notes = [line for line in out.splitlines() if line.startswith("note  sandbox policy")]
         self.assertEqual(len(notes), 1, out)
         self.assertIn("enableWeakerNetworkIsolation", notes[0])
+        # On Linux a shared ledger directory the sandbox denies must exist: a failure for the CM, an owner's todo
+        # that only --commit carries out.
+        absent = self.repo.parent / "inherited-ledger"
+        with (
+            mock.patch.object(sandbox, "_linux", return_value=True),
+            mock.patch.dict(os.environ, {"PM_LEDGER_DIR": str(absent)}),
+        ):
+            name = f"shared ledger directory {os.path.realpath(absent)} exists and is writable"
+            self.assertIn(name, self.failures(self.run_preflight()[1]))
+            self.assertIn(f"todo  {name}\n", self.run_preflight("--owner")[1])
+        self.assertFalse(absent.exists())
 
     def test_a_pinned_policy_missing_from_the_dossier_fails(self) -> None:
         self.pin_sandbox(sha="0" * 64)
