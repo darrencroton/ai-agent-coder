@@ -414,6 +414,21 @@ class TestDerivePolicy(DerivationTestCase):
             for deny in self.escape_denies():
                 self.assertIn(deny, policy["filesystem"]["denyWrite"])
 
+    def test_a_campaign_ledger_directory_is_the_only_ledger_grant(self) -> None:
+        own = self.worktree.parent / "campaign-ledger"
+        own.mkdir()
+        policy = self.derive(pm_inside=True, ledger_dir=own)
+        allow = policy["filesystem"]["allowWrite"]
+        self.assertEqual(allow[-2:], [_literal(_real(own)), self.transcripts()])
+        self.assertNotIn(_literal(_real(ledger.ledger_dir())), allow)
+        # The shared directories hold other campaigns' records: unreadable, unless the campaign's own lies in one.
+        denied = policy["filesystem"]["denyRead"]
+        self.assertIn(_literal(_real(ledger.default_ledger_dir())), denied)
+        self.assertNotIn(_literal(_real(own)), denied)
+        inside = self.derive(pm_inside=True, ledger_dir=ledger.default_ledger_dir() / "campaign-x")
+        self.assertNotIn(_literal(_real(ledger.default_ledger_dir())), inside["filesystem"]["denyRead"])
+        self.assertEqual(self.derive(pm_inside=True)["filesystem"]["denyRead"], [])
+
     def test_a_plain_checkout_gets_no_common_dir_grants_but_the_pointer_file_and_worktrees_denies(self) -> None:
         # git honours `$GIT_DIR/commondir` in a plain checkout too, so the
         # pointer files are denied there; `.git` is a directory and its
@@ -648,6 +663,35 @@ class TestBriefProductExclusions(unittest.TestCase):
             with self.subTest(item=item), self.assertRaises(PmError) as caught:
                 sandbox.brief_product_exclusions(f"## Exclusions\n{item}\n")
             self.assertIn(repr(item), str(caught.exception))
+
+
+class TestBriefSetupAndLedger(unittest.TestCase):
+    """`sandbox.brief_setup_pin` and `sandbox.brief_ledger_dirs`, which launch-child reads from the dossier brief."""
+
+    SHA = "ab" * 32
+
+    def test_a_setup_section_naming_the_script_gives_its_pin_and_none_gives_no_pin(self) -> None:
+        self.assertEqual(sandbox.brief_setup_pin(f"## Worktree setup\n- `setup.sh`, SHA-256 `{self.SHA}`\n"), self.SHA)
+        for brief in ("## Worktree setup\n- none\n", "# Brief\n## Budgets\n- x\n"):
+            with self.subTest(brief=brief):
+                self.assertIsNone(sandbox.brief_setup_pin(brief))
+        with self.assertRaises(PmError) as caught:
+            sandbox.brief_setup_pin("## Worktree setup\n- `setup.sh` in this dossier\n")
+        self.assertIn("without its pin", str(caught.exception))
+
+    def test_the_ledger_items_of_allowed_paths_and_remote_hosts_are_read_and_nothing_else(self) -> None:
+        brief = (
+            "## Allowed paths\n- Results root: `/r`\n- Ledger directory: `/work/ledger`\n"
+            "## Remote hosts\n- mac2 ledger directory: `/mac2/ledger`\n- Ledger directory: `/work/ledger`\n"
+        )
+        self.assertEqual(sandbox.brief_ledger_dirs(brief), [Path("/work/ledger"), Path("/mac2/ledger")])
+        self.assertEqual(sandbox.brief_ledger_dirs("## Allowed paths\n- Results root: `/r`\n"), [])
+
+    def test_a_ledger_line_that_is_not_one_absolute_path_in_backticks_is_refused(self) -> None:
+        for value in ("ledger", "`ledger`", "/work/ledger", "`/a` and `/b`"):
+            with self.subTest(value=value), self.assertRaises(PmError) as caught:
+                sandbox.brief_ledger_dirs(f"## Allowed paths\n- Ledger directory: {value}\n")
+            self.assertIn("one absolute path in backticks", str(caught.exception))
 
 
 class TestBriefOutputDirectories(unittest.TestCase):

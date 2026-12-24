@@ -42,6 +42,7 @@ cross-check on the child's own completion file, never as a fact.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -59,7 +60,9 @@ from typing import Any, Sequence
 from . import PmError
 from . import TypedNotSubmitted
 from . import archive as archive_mod
+from . import budget as budget_mod
 from . import git_ops
+from . import ledger as ledger_mod
 from . import pm_paths
 from . import profiles
 from . import prompts
@@ -274,6 +277,8 @@ class LaunchChildOutcome:
     git_dir: Path | None = None
     node_dir: Path | None = None
     dossier_commit: str | None = None
+    # `budget.launch_budget_lines`: the plan-node budget this launch counts against.
+    budget_lines: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -306,6 +311,10 @@ class _ChildLaunch:
     dossier_commit: str | None = None
     # The brief's `product:` exclusions (`sandbox.brief_product_exclusions`).
     exclusions: list[str] = field(default_factory=list)
+    # The campaign's ledger directory the child writes (`--ledger-dir`), and
+    # the budget lines this launch prints.
+    ledger_dir: Path | None = None
+    budget_lines: list[str] = field(default_factory=list)
 
 
 # A worktree setup script that has not finished in this long is hung, and a
@@ -334,6 +343,7 @@ def launch_child(
     harness_command: str | None = None,
     setup: Path | None = None,
     sandbox: Path | None = None,
+    ledger_dir: Path | None = None,
 ) -> LaunchChildOutcome:
     """Create the node branch and worktree, then launch a child PM in tmux.
 
@@ -365,6 +375,17 @@ def launch_child(
     attach under the attach policy. When the launcher's dossier brief pins a
     policy (`## Sandbox`), `sandbox` is required and must match the pin.
 
+    The campaign's own records: when the launcher's dossier brief declares a
+    worktree setup script (`## Worktree setup` names `setup.sh`), `--setup`
+    is required and must be that file (its SHA-256 the brief's pin); when it
+    names a ledger directory (`brief_ledger_dirs`), `ledger_dir` is required
+    and must be one of them. The child runs with `PM_LEDGER_DIR` set to it,
+    a sandboxed child's ledger write grant is that directory alone, and
+    `stop-child` closes the child's runs there, so no child reads or writes
+    another campaign's records. The brief's `- Plan-node budgets:` line, with
+    the node branches already launched, gives the `budget:` lines in the
+    outcome (`budget.launch_budget_lines`): a report, never a refusal.
+
     The launcher's directory (the node directory of the dossier) must be
     committed: when it lies in a git repository, uncommitted or untracked files
     there refuse the launch, naming them, and the manifest records that
@@ -395,6 +416,7 @@ def launch_child(
         harness_command=harness_command,
         setup=setup,
         sandbox=sandbox,
+        ledger_dir=ledger_dir,
     )
     launcher = _create_node_worktree(launch)
     left_behind = _left_behind(launch.branch, launch.worktree)
@@ -422,6 +444,7 @@ def launch_child(
         watch=watch,
         control_dir=launch.control_dir,
         sandbox_warnings=launch.sandbox_warnings,
+        budget_lines=launch.budget_lines,
     )
 
 
@@ -439,10 +462,11 @@ def _check_launch_preconditions(
     harness_command: str | None,
     setup: Path | None = None,
     sandbox: Path | None = None,
+    ledger_dir: Path | None = None,
 ) -> _ChildLaunch:
     """Every refusal `launch_child` makes before anything is created: the
-    inputs first (the dossier brief's sandbox pin and product exclusions and
-    the base policy among them), then the environment (tmux, the harness executable, the socket's
+    inputs first (the dossier brief's sandbox pin, setup pin, ledger directory
+    and product exclusions and the base policy among them), then the environment (tmux, the harness executable, the socket's
     server, for a sandboxed launch `srt` and the platform, the socket's
     sandbox control directory for every launch, and for a sandboxed launch
     its temp directory)."""
@@ -472,31 +496,73 @@ def _check_launch_preconditions(
         raise PmError(f"prompt file could not be read: {prompt_file} ({exc})") from exc
     if not prompt_text.strip():
         raise PmError(f"prompt file is blank: {prompt_file}")
+    setup_sha256: str | None = None
     if setup is not None:
         setup = setup.expanduser()
         try:
-            setup_text = setup.read_text(encoding="utf-8")
+            setup_bytes = setup.read_bytes()
+            setup_text = setup_bytes.decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise PmError(f"setup script could not be read: {setup} ({exc})") from exc
         if not setup_text.strip():
             raise PmError(f"setup script is blank: {setup}")
+        setup_sha256 = hashlib.sha256(setup_bytes).hexdigest()
         setup = setup.resolve()
     # The launcher's dossier brief: when it pins a sandbox policy, the launch
     # must be sandboxed under exactly that file, so a CM cannot forget it;
-    # its `product:` exclusions are removed from the worktree below.
+    # likewise its worktree setup script and its ledger directory; its
+    # `product:` exclusions are removed from the worktree below.
     brief = sandbox_mod.find_brief(prompt_file)
     pin: str | None = None
+    setup_pin: str | None = None
+    ledger_dirs: list[Path] = []
     exclusions: list[str] = []
+    budget_lines: list[str] = []
     if brief is not None:
         try:
             brief_text = brief.read_text(encoding="utf-8")
             pin = sandbox_mod.brief_sandbox_pin(brief_text)
+            setup_pin = sandbox_mod.brief_setup_pin(brief_text)
+            ledger_dirs = sandbox_mod.brief_ledger_dirs(brief_text)
             exclusions = sandbox_mod.brief_product_exclusions(brief_text)
         except (OSError, UnicodeDecodeError) as exc:
             raise PmError(f"the launcher's dossier brief could not be read: {brief} ({exc})") from exc
         except PmError as exc:
             raise PmError(f"{exc} (in {brief})") from exc
     node_dir, dossier_commit = _committed_node_dir(prompt_file)
+    if setup_pin is not None:
+        if setup is None:
+            raise PmError(
+                f"the launcher's dossier brief {brief} declares a worktree setup script, SHA-256 `{setup_pin}`; "
+                "launch with --setup naming that file, since a node worktree without it lacks the campaign's scaffolding"
+            )
+        if setup_sha256 != setup_pin:
+            raise PmError(
+                f"--setup {setup} has SHA-256 {setup_sha256}, but the launcher's dossier brief {brief} pins "
+                f"`{setup_pin}`; launch with the pinned script"
+            )
+    if ledger_dir is not None:
+        ledger_dir = ledger_dir.expanduser()
+        if not ledger_dir.is_absolute():
+            raise PmError(f"--ledger-dir {ledger_dir} is not an absolute path")
+    if ledger_dirs and ledger_dir not in ledger_dirs:
+        named = ", ".join(str(path) for path in ledger_dirs)
+        raise PmError(
+            f"the launcher's dossier brief {brief} names the ledger directory {named}; launch with --ledger-dir "
+            + ("naming one of them" if ledger_dir is None else f"set to it, not {ledger_dir}")
+            + ", so the child's records stay with this campaign's"
+        )
+    if ledger_dir is not None:
+        # The one thing made before the refusals below: an empty directory, so the sandbox's write grant
+        # (which names it) and the child's first ledger write find it.
+        try:
+            ledger_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise PmError(f"--ledger-dir {ledger_dir} could not be created: {exc}") from exc
+    if brief is not None:
+        budget_lines = budget_mod.launch_budget_lines(
+            repo=repo, branch=branch, brief_text=brief_text, work=brief.parent / "work.md"
+        )
     if pin is not None and sandbox is None:
         raise PmError(
             f"the launcher's dossier brief {brief} pins a sandbox policy, SHA-256 `{pin}`; launch with --sandbox "
@@ -610,6 +676,8 @@ def _check_launch_preconditions(
         node_dir=node_dir,
         dossier_commit=dossier_commit,
         exclusions=exclusions,
+        ledger_dir=ledger_dir,
+        budget_lines=budget_lines,
     )
 
 
@@ -891,6 +959,8 @@ def _start_child_session(launch: _ChildLaunch, launcher: Path) -> None:
         "PM_CM_QUESTION_PATH": str(directory / "cm-question.md"),
         "PM_CHILD_RESULT_PATH": str(directory / "child-result.json"),
     }
+    if launch.ledger_dir is not None:
+        env[ledger_mod.LEDGER_DIR_ENV_VAR] = str(launch.ledger_dir)
     manifest = {
         "socket": socket,
         "session": session,
@@ -976,6 +1046,7 @@ def _start_child_session(launch: _ChildLaunch, launcher: Path) -> None:
                 pm_inside=True,
                 extra_read=[launch.launcher_dir] if launch.launcher_dir is not None else [],
                 exclusions=launch.exclusions,
+                ledger_dir=launch.ledger_dir,
             )
             sandbox_mod.check_binaries(policy)
             attach = sandbox_mod.derive_attach_policy(launch.base_policy, socket=socket, control_root=control_root)
@@ -1044,6 +1115,8 @@ def _start_child_session(launch: _ChildLaunch, launcher: Path) -> None:
             manifest["dossier_commit"] = launch.dossier_commit
             manifest["node_dir"] = str(launch.node_dir) if launch.node_dir is not None else None
             manifest["exclusions"] = list(launch.exclusions)
+            if launch.ledger_dir is not None:
+                manifest["ledger_dir"] = str(launch.ledger_dir)
             if control is not None:
                 manifest["sandbox"] = {
                     "policy": str(launch.sandbox),
@@ -1491,6 +1564,10 @@ class StopChildOutcome:
     server_gone: bool
     remaining: list[str]
     runs_error: str | None = None
+    # The runs `stop-child` closed because the child never stopped them (`close_stopped_runs`), and why
+    # that could not be done; closing never changes the exit status.
+    closed_runs: list[str] = field(default_factory=list)
+    close_error: str | None = None
     # Set when the post-kill probe failed: the kill is then unconfirmed, and
     # `server_gone` is False with `remaining` empty.
     kill_error: str | None = None
@@ -1541,7 +1618,7 @@ class StopChildOutcome:
         return teardown is None or not teardown.left
 
 
-def stop_child(worktree: Path, archive: Path | None = None) -> StopChildOutcome:
+def stop_child(worktree: Path, archive: Path | None = None, reason: str = "") -> StopChildOutcome:
     """Capture the child's full pane, report its recorded reviewers, kill its
     private tmux server and tear down its sandbox, if it has one; a sandbox
     left up makes `stop-child` exit non-zero. Safe to re-run: with the
@@ -1717,6 +1794,11 @@ def stop_child(worktree: Path, archive: Path | None = None) -> StopChildOutcome:
         kill_error = str(exc)
         remaining = []
     server_gone = kill_error is None and not remaining
+    closed_runs: list[str] = []
+    close_error: str | None = None
+    if server_gone:
+        # Before the archive, which carries the run's events into the dossier.
+        closed_runs, close_error = close_stopped_runs(worktree, manifest, reason)
     archive_lines: list[str] = []
     archive_error: str | None = None
     if archive is not None:
@@ -1773,6 +1855,8 @@ def stop_child(worktree: Path, archive: Path | None = None) -> StopChildOutcome:
         server_gone=server_gone,
         remaining=remaining,
         runs_error=runs_error,
+        closed_runs=closed_runs,
+        close_error=close_error,
         kill_error=kill_error,
         sandbox_teardown=teardown,
         sandbox_error=sandbox_error,
@@ -1786,6 +1870,59 @@ def stop_child(worktree: Path, archive: Path | None = None) -> StopChildOutcome:
         leftover_scope=leftover_scope,
         leftover_error=leftover_error,
     )
+
+
+def close_stopped_runs(worktree: Path, manifest: dict[str, Any], reason: str) -> tuple[list[str], str | None]:
+    """End each run of the child that its child PM never stopped; return the run ids closed and why any could not be.
+
+    A child killed by `stop-child` never ran `pm stop`, so its signed `run.json` reads `active` for ever
+    and its ledger windows read `open`. `stop-child` holds no token, so it cannot sign the run; it appends
+    to the run's `events.jsonl`, as the integrity stop does, a run-level `stop` event and, for each slice
+    that was launched and not accepted or stopped, the `stop` event with `slice_status: stopped` that
+    `pm stop --slice-status stopped` leaves, then regenerates the run's ledger file from the unverified
+    state (`ledger.write_run_file`). `pm dossier counts` reads the marker as `stopped`. A run already marked, or
+    not `active`, is left alone, so a re-run closes nothing twice.
+    """
+    ledger_dir = Path(manifest["ledger_dir"]) if manifest.get("ledger_dir") else None
+    note = f"child stopped by stop-child: {reason}" if reason else "child stopped by stop-child"
+    closed: list[str] = []
+    errors: list[str] = []
+    try:
+        run_jsons = sorted(state_mod.state_root(worktree).glob("*/run.json"))
+    except (PmError, OSError) as exc:
+        return [], str(exc)
+    for run_json in run_jsons:
+        run_dir = run_json.parent
+        try:
+            state = json.loads(run_json.read_text(encoding="utf-8"))
+            if not isinstance(state, dict) or state.get("status") != "active":
+                continue
+            events = state_mod.read_events(run_dir)
+            if any(
+                isinstance(event.get("data"), dict) and event["data"].get("by") == state_mod.STOPPED_BY_STOP_CHILD
+                for event in events
+            ):
+                continue
+            launched = {event.get("slice") for event in events if event.get("kind") == "launch"}
+            with state_mod._advisory_lock(run_dir / ".lock"):
+                for entry in state.get("slices") or []:
+                    slice_id = entry.get("id") if isinstance(entry, dict) else None
+                    if slice_id in launched and entry.get("status") not in ("accepted", "attested", "stopped"):
+                        state_mod._append_event_unlocked(
+                            run_dir,
+                            "stop",
+                            slice_id=slice_id,
+                            note=note,
+                            data={"slice_status": "stopped", "by": state_mod.STOPPED_BY_STOP_CHILD},
+                        )
+                state_mod._append_event_unlocked(
+                    run_dir, "stop", note=note, data={"by": state_mod.STOPPED_BY_STOP_CHILD}
+                )
+            ledger_mod.write_run_file(run_dir, None, ledger_dir)
+            closed.append(run_dir.name)
+        except (PmError, OSError, ValueError) as exc:
+            errors.append(f"{run_dir.name}: {exc}")
+    return closed, "; ".join(errors) or None
 
 
 def _spellings(*paths: Path) -> list[str]:

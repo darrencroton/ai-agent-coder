@@ -752,6 +752,56 @@ class TestResultsRoot(PreflightTestCase):
         self.assertIn("ready: read brief.md once more as the contract", out)
 
 
+class TestLedgerDirectoryAndBudgets(PreflightTestCase):
+    """The brief's `- Ledger directory:` line is optional (a note when absent) but, when present, absolute, separate
+    from the campaign's own directories and a writable directory; the `- Plan-node budgets:` line must read."""
+
+    def with_lines(self, *, ledger: str | None = None, budgets: str | None = None) -> None:
+        self.write_brief()
+        brief = self.dossier / "brief.md"
+        text = brief.read_text(encoding="utf-8")
+        if ledger is not None:
+            text = text.replace("## Worktree setup", f"- Ledger directory: `{ledger}`.\n## Worktree setup")
+        if budgets is not None:
+            text = text.replace("- max_parallel: 1", f"- Plan-node budgets: {budgets}\n- max_parallel: 1")
+        brief.write_text(text, encoding="utf-8")
+        self._commit_dossier()
+
+    def test_a_brief_with_neither_line_passes_with_a_note_for_each(self) -> None:
+        code, out, err = self.preflight()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("the brief names no ledger directory", out)
+        self.assertIn("no `- Plan-node budgets:` line", out)
+
+    def test_a_ledger_directory_must_be_absolute_separate_and_writable(self) -> None:
+        own = self.repo.parent / "ledger"
+        own.mkdir()
+        self.with_lines(ledger=str(own), budgets="campaign 3; T1 1")
+        code, out, err = self.preflight()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"ledger directory {own} is separate from the campaign's own directories", out)
+        for label, line, failure in (
+            ("relative", "ledger", "ledger directory ledger is absolute"),
+            ("inside the results root", f"{self.results}/ledger", "ledger directory"),
+            ("holding the dossier", str(self.repo.parent), "ledger directory"),
+        ):
+            with self.subTest(label):
+                self.with_lines(ledger=line)
+                code, out, err = self.preflight()
+                self.assertEqual(code, 1, out + err)
+                self.assertTrue(any(f.startswith(failure) for f in self.failures(out)), out)
+        self.with_lines(ledger=str(self.repo.parent / "absent"))
+        code, out, err = self.preflight("--owner")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"todo  ledger directory {self.repo.parent / 'absent'} exists and is writable", out)
+
+    def test_a_budgets_line_that_is_not_a_name_and_a_number_per_entry_fails(self) -> None:
+        self.with_lines(budgets="campaign 3; T1 many")
+        code, out, err = self.preflight()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("the brief's Plan-node budgets line is readable", self.failures(out))
+
+
 class TestRemoteHost(PreflightTestCase):
     """`--host` reads that host's node worktree parent and results root from the brief's Remote hosts section,
     and only those two lines change."""

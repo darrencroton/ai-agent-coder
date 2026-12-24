@@ -659,11 +659,14 @@ def command_init(args: argparse.Namespace) -> int:
     run_dir.mkdir(parents=True, exist_ok=False)
     ensure_manifest(run_dir)
 
+    # The `current` pointer is replaced atomically: two `init`s started together would otherwise both
+    # unlink it and one would fail creating the link. The last to replace it wins, as before.
     state_dir = default_state_dir()
-    current_link = state_dir / "current"
-    if current_link.exists() or current_link.is_symlink():
-        current_link.unlink()
-    current_link.symlink_to(run_dir.relative_to(state_dir))
+    pending = state_dir / f".current.{os.getpid()}"
+    if pending.is_symlink():
+        pending.unlink()
+    pending.symlink_to(run_dir.relative_to(state_dir))
+    os.replace(pending, state_dir / "current")
 
     print(run_dir)
     return 0

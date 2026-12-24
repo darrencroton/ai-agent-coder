@@ -194,7 +194,9 @@ class DossierCliTests(DossierTestCase):
         self.assertIn("pm: error:", err)
 
 
-COUNTED_WORK = WORK.replace("| change \\| evidence |", "| evidence |")
+COUNTED_WORK = (
+    WORK.replace("| change \\| evidence |", "| evidence |").replace("| N1 |", "| a |", 1).replace("| N2 |", "| b |", 1)
+)
 
 
 def _write_run(run_dir: Path, status: str, stop: str | None, attempts: list[int], stamps: list[str | None]) -> None:
@@ -274,6 +276,7 @@ class CountsTests(DossierTestCase):
             "nodes total 2\n"
             "nodes kind change 1\n"
             "nodes kind evidence 1\n"
+            "nodes archived in validation/ 2\n"
             "review rounds a 3 seconds 150 = 0h 2m 30s untimed 1\n"
             "review rounds b 2 seconds 10 = 0h 0m 10s untimed 1\n"
             "review rounds total 5 seconds 160 = 0h 2m 40s untimed 2\n"
@@ -289,6 +292,30 @@ class CountsTests(DossierTestCase):
             "diff extension (none) files 1 added 1 deleted 0\n"
             "diff extension .py files 2 added 5 deleted 1\n"
             "diff binary files 1\n",
+        )
+
+    def test_a_node_archived_but_missing_from_the_table_is_a_warning_not_a_quiet_total(self) -> None:
+        self.build()
+        (self.dossier / "validation" / "c").mkdir()
+        lines = dossier.counts(self.dossier)
+        self.assertEqual(lines[3], "nodes archived in validation/ 3")
+        self.assertEqual(
+            lines[4],
+            "WARNING: work.md's Nodes table lacks 1 node(s) archived in validation/: c; the node counts above are stale",
+        )
+
+    def test_a_run_the_cm_stopped_with_stop_child_is_stopped_not_active(self) -> None:
+        self.build()
+        run = self.dossier / "validation" / "b" / "state" / "r9"
+        _write_run(run, "active", None, [1], ["2026-01-01T09:00:00Z"])
+        with open(run / "events.jsonl", "a") as events:
+            events.write(
+                json.dumps({"kind": "stop", "note": "stopped by stop-child: reboot", "data": {"by": "stop-child"}})
+                + "\n"
+            )
+        self.assertIn(
+            "run b r9 status stopped steers/relaunches 1 seconds 0 = 0h 0m 0s stop stopped by stop-child: reboot",
+            dossier.counts(self.dossier),
         )
 
     def test_a_diff_that_is_not_a_two_revision_range_is_refused(self) -> None:

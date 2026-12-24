@@ -36,6 +36,7 @@ from functools import partial
 from pathlib import Path
 
 from . import PmError
+from . import budget
 from . import campaign
 from . import git_ops
 from . import profiles
@@ -803,6 +804,7 @@ def campaign_preflight(
             " its launcher gives or has it ask for (references/sandbox.md Troubleshooting)"
         )
 
+    results_dir: Path | None = None
     results_text = _pin_line(paths_text, results_label, 0)
     results = BACKTICKED.search(results_text) if results_text else None
     if not results:
@@ -830,6 +832,50 @@ def campaign_preflight(
             else:
                 ok(f"results root {results_dir} is separate from the campaign's own directories")
             directory("results root", results_dir)
+
+    # This campaign's ledger directory, where its children's per-run ledger files go (`launch-child --ledger-dir`).
+    ledger_label = "Ledger directory" if host is None else f"{host} ledger directory"
+    ledger_text = _pin_line(paths_text, ledger_label, 0)
+    ledger_match = BACKTICKED.search(ledger_text) if ledger_text else None
+    if not ledger_match:
+        note(
+            f"the brief names no ledger directory: a child then writes the toolkit's shared ledger and can read other "
+            f"campaigns' review and outcome records; add `- {ledger_label}: `<absolute directory>`` under {section_name}"
+        )
+    else:
+        ledger_dir = Path(ledger_match.group(1)).expanduser()
+        if not ledger_dir.is_absolute():
+            fail(f"ledger directory {ledger_dir} is absolute", "name the directory by its absolute path")
+        else:
+            others = {"the dossier": dossier, "the toolkit checkout": sandbox.toolkit_root()}
+            for what, other in (
+                ("the node worktree parent", parent_dir),
+                ("the results root", results_dir),
+                ("the product repository", repo),
+                ("the integration checkout", worktree.expanduser() if worktree is not None else None),
+            ):
+                if other is not None and other.is_absolute():
+                    others[what] = other
+            overlapped = [what for what, other in others.items() if _overlaps(ledger_dir, other)]
+            if overlapped:
+                fail(
+                    f"ledger directory {ledger_dir} is separate from the campaign's own directories",
+                    f"it overlaps {', '.join(overlapped)}; name a directory outside all of them",
+                )
+            else:
+                ok(f"ledger directory {ledger_dir} is separate from the campaign's own directories")
+            directory("ledger directory", ledger_dir)
+
+    # The plan-node budgets `launch-child` reports against (budget.py).
+    try:
+        if budget.brief_plan_budgets(brief) is None:
+            note(
+                "the brief has no `- Plan-node budgets:` line, so launch-child reports no budget; see references/dossier-template.md"
+            )
+        else:
+            ok("the brief's Plan-node budgets line is readable")
+    except PmError as exc:
+        fail("the brief's Plan-node budgets line is readable", str(exc))
 
     if os.environ.get("VIRTUAL_ENV"):
         note(

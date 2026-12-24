@@ -61,6 +61,11 @@ elif command == "extract":
 """
 
 
+_BRIEF = (
+    "# Brief\n\n## Budgets\n- max_parallel: 1\n\n## Exclusions\n- product: docs/dev\n- CM only: none\n\n## Later\nx\n"
+)
+
+
 class PlanReviewFixture(PlanTestCase):
     """A dossier (a git repository) with node c01, and a product repository
     holding one of the two files the plan's surface names."""
@@ -74,6 +79,7 @@ class PlanReviewFixture(PlanTestCase):
         (self.node_dir / "plan.md").write_text(_PLAN, encoding="utf-8")
         (self.node_dir / "policy.json").write_text(_POLICY, encoding="utf-8")
         (self.dossier / "decisions.md").write_text(_DECISIONS, encoding="utf-8")
+        (self.dossier / "brief.md").write_text(_BRIEF, encoding="utf-8")
         (self.repo / "src").mkdir()
         (self.repo / "src" / "present.py").write_text("x = 1\n", encoding="utf-8")
         (self.repo / "docs").mkdir()
@@ -133,6 +139,26 @@ class BuildRoundTests(PlanReviewFixture):
         self.assertEqual(request["required_skills"], ["implementation-plan"])
         self.assertTrue(request["task"].startswith("Round 2: review the revised c01 plan"))
         self.assertNotIn("Do not re-raise these dispositioned items: none.", request["constraints"])
+
+    def test_every_round_opens_with_the_briefs_exclusions_and_forbids_reading_them_and_deleting(self) -> None:
+        _policy, request = self.build(1)
+        self.assertTrue(
+            request["context"].startswith("THE CAMPAIGN'S EXCLUSIONS (brief.md, copied as written;"),
+            request["context"][:80],
+        )
+        self.assertIn("- product: docs/dev\n- CM only: none\n\nNode c01", request["context"])
+        self.assertNotIn("## Later", request["context"])
+        constraints = " ".join(request["constraints"])
+        self.assertIn("no rm, unlink or mv", constraints)
+        self.assertIn("Read nothing the campaign's Exclusions", constraints)
+
+    def test_a_dossier_whose_brief_is_missing_or_has_no_exclusions_is_refused(self) -> None:
+        (self.dossier / "brief.md").write_text("# Brief\n\n## Budgets\n- x\n", encoding="utf-8")
+        with self.assertRaisesRegex(PmError, "has no ## Exclusions section"):
+            self.build(1)
+        (self.dossier / "brief.md").unlink()
+        with self.assertRaisesRegex(PmError, "brief could not be read"):
+            self.build(1)
 
     def test_round_one_has_no_prior_round(self) -> None:
         self.assertEqual(plan_review.next_round(self.node_dir), 1)

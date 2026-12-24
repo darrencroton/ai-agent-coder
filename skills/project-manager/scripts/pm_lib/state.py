@@ -30,6 +30,9 @@ from .plan import format_grant
 SCHEMA = "lite-2"
 RUN_STATUSES = {"active", "needs-human", "complete", "stopped"}
 SLICE_STATUSES = {"accepted", "attested", "stopped"}
+# The `data.by` of the `stop` event `stop-child` appends to a child's `events.jsonl` when
+# it ends a run the child never stopped (it holds no token, so it cannot sign `run.json`).
+STOPPED_BY_STOP_CHILD = "stop-child"
 RISK_LEVELS = {"standard", "elevated"}
 
 _LOCK_TIMEOUT_SECONDS = 5.0

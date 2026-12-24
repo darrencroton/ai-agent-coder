@@ -164,6 +164,12 @@ _EXCLUSION_PATTERN_CHARS = re.compile(r"[*?\[\]\\]")
 # `preflight._pin_line` matches labels.
 _ALLOWED_PATHS_SECTION = re.compile(r"^##\s+Allowed paths\s*$(.*?)(?=^##\s|\Z)", re.M | re.S | re.I)
 _OUTPUT_DIRECTORIES_ITEM = re.compile(r"^\s*[-*+]\s+Git-ignored output directories:(.*)$", re.I)
+# A brief's `## Worktree setup` section, which names `setup.sh` and its pin or `none`
+# (`brief_setup_pin`), and a ledger directory item in `## Allowed paths` (`Ledger directory:`)
+# or in `## Remote hosts` (`<host> ledger directory:`), as `brief_ledger_dirs` reads them.
+_SETUP_SECTION = re.compile(r"^##\s+Worktree setup\s*$(.*?)(?=^##\s|\Z)", re.M | re.S | re.I)
+_SETUP_NAME = "setup.sh"
+_LEDGER_ITEM = re.compile(r"^\s*[-*+]\s+(?:\S+\s+)?ledger directory:(.*)$", re.I | re.M)
 
 # `srt` processes this process started, by pid. The server outlives
 # `start_server`, so its `Popen` is kept here rather than dropped while still
@@ -609,6 +615,7 @@ def derive_policy(
     pm_inside: bool,
     extra_read: Iterable[Path | str] = (),
     exclusions: Iterable[str] = (),
+    ledger_dir: Path | None = None,
 ) -> dict[str, Any]:
     """The server's effective policy: `base` plus the toolkit's grants and
     denies for `worktree` on `branch`. `base` is not mutated.
@@ -617,7 +624,11 @@ def derive_policy(
     `<common>/objects` and literal entries for this branch's ref, its reflog,
     their locks and `packed-refs.lock`, and nothing else under the common
     dir; then the tmux socket, `tmpdir` and, when the PM itself runs inside
-    (`pm_inside`, Mode C), the ledger directory. `denyWrite`, which `srt`
+    (`pm_inside`, Mode C), the ledger directory: `ledger_dir`, the
+    campaign's own, when `launch-child` was given one, else `PM_LEDGER_DIR`
+    or the skill's default (`ledger.ledger_dir`), and with a campaign's own
+    the default and `PM_LEDGER_DIR` directories gain a read deny, since they
+    hold other campaigns' records. `denyWrite`, which `srt`
     ranks above every grant, gains `_repository_denies` and, when the PM runs
     outside (Mode B), the state root `<git dir>/pm`. Reads gain the
     worktree, the common dir, the toolkit checkout and `extra_read`; reads
@@ -673,8 +684,17 @@ def derive_policy(
             _literal(common / "packed-refs.lock"),
         ]
     allow_write += [_literal(socket_grant), _literal(_real(tmpdir))]
+    ledger_denies: list[Path] = []
     if pm_inside:
-        allow_write.append(_literal(_real(ledger.ledger_dir())))
+        own_ledger = _real(ledger_dir if ledger_dir is not None else ledger.ledger_dir())
+        allow_write.append(_literal(own_ledger))
+        if ledger_dir is not None:
+            # A campaign's own ledger directory is the only one its children touch: the default one (and
+            # whatever `PM_LEDGER_DIR` names here) holds other campaigns' records, which reads would
+            # otherwise allow. A directory that is, holds or lies inside the campaign's own is no other's.
+            for other in {_real(ledger.default_ledger_dir()), _real(ledger.ledger_dir())}:
+                if other != own_ledger and own_ledger not in other.parents and other not in own_ledger.parents:
+                    ledger_denies.append(other)
 
     filesystem["denyWrite"] += _repository_denies(worktree, git_dir, common, _real(control_root))
     if not pm_inside:
@@ -682,6 +702,7 @@ def derive_policy(
     filesystem["allowRead"] += _repository_reads(worktree, common, extra_read)
     _grant_transcripts(filesystem, worktree)
     filesystem["denyRead"] += [f"/**/{path}" for path in exclusions]
+    filesystem["denyRead"] += [_literal(path) for path in sorted(ledger_denies)]
     policy["network"].setdefault("allowUnixSockets", []).append(socket_grant)
     policy["allowPty"] = True
     return policy
@@ -2127,6 +2148,61 @@ def brief_sandbox_pin(text: str) -> str | None:
         f" name {DOSSIER_POLICY_NAME}, and read as no pin, it holds more than `none` alone; write a pinned"
         f" {DOSSIER_POLICY_NAME}, or `- none` as the whole section"
     )
+
+
+def brief_setup_pin(text: str) -> str | None:
+    """The SHA-256 a brief's `## Worktree setup` section pins for the dossier's
+    `setup.sh`, or None when the brief has no such section or it names no
+    `setup.sh` (`none`, say). `launch-child` refuses a launch without
+    `--setup` when this is not None, and one whose file differs from the pin.
+
+    PmError when the section names `setup.sh` without a pin, so a pin the
+    owner meant to write is never read as no setup.
+    """
+    match = _SETUP_SECTION.search(text)
+    if match is None or _SETUP_NAME not in match.group(1):
+        return None
+    pin = _PIN_SHA256.search(match.group(1))
+    if pin is None:
+        raise PmError(
+            f"the brief's ## Worktree setup section names {_SETUP_NAME} without its pin: it carries no SHA-256"
+            " `<64 lowercase hex digits>`; write the pin beside it"
+        )
+    return pin.group(1)
+
+
+def brief_ledger_dirs(text: str) -> list[Path]:
+    """The ledger directories a brief names: its `- Ledger directory:` item
+    under `## Allowed paths` and each `- <host> ledger directory:` item under
+    `## Remote hosts`, each an absolute path in backticks. `[]` when it names
+    none (a brief from before the campaign ledger existed).
+
+    `launch-child` takes the one it is given (`--ledger-dir`) from these, so a
+    child writes this campaign's records and no other's; PmError for an item
+    whose value is not one absolute path in backticks.
+    """
+    paths: list[Path] = []
+    for item in _LEDGER_ITEM.finditer(text):
+        value = re.fullmatch(r"\s*`([^`]+)`\s*", item.group(1))
+        if value is None or not Path(value.group(1)).expanduser().is_absolute():
+            raise PmError(
+                f"the brief's ledger directory line {item.group(0).strip()!r} is not one absolute path in backticks,"
+                " such as `- Ledger directory: `/Volumes/Work/results/<campaign>/ledger``"
+            )
+        path = Path(value.group(1)).expanduser()
+        if path not in paths:
+            paths.append(path)
+    return paths
+
+
+def brief_exclusions_text(text: str) -> str | None:
+    """The body of a brief's `## Exclusions` section as written, trimmed; None when it has none.
+
+    What a seat is told to read nothing of: `review-plan` puts it at the top of every plan
+    reviewer's context, and a Campaign Manager's own task-node helper is to do the same.
+    """
+    match = _EXCLUSIONS_SECTION.search(text)
+    return match.group(1).strip() if match is not None else None
 
 
 def brief_product_exclusions(text: str) -> list[str]:

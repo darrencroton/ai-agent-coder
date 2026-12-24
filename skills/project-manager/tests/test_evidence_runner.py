@@ -202,13 +202,19 @@ class TestSparseClone(EvidenceRunnerCase):
         template = Path(self._tmp.name) / "template"
         (template / "hooks").mkdir(parents=True)
         (template / "hooks" / "pre-commit.sample").write_text("#!/bin/sh\n", encoding="utf-8")
-        result = self.run_steps(f'export GIT_TEMPLATE_DIR="{template}"\nsparse_clone clone\n')
+        result = self.run_steps(f"export GIT_TEMPLATE_DIR=\"{template}\"\nsparse_clone clone '/*'\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         hooks = self.out / "clone" / ".git" / "hooks"
         self.assertEqual(list(hooks.iterdir()) if hooks.exists() else [], [])
 
+    def test_a_clone_with_no_patterns_is_refused_because_it_would_check_out_the_excluded_paths(self) -> None:
+        result = self.run_steps("sparse_clone clone\n")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("needs the patterns", result.stderr)
+        self.assertFalse((self.out / "clone").exists())
+
     def test_a_clone_that_cannot_be_made_stops_the_runner(self) -> None:
-        result = self.run_steps('mkdir "$OUT/clone" && echo x > "$OUT/clone/f"\nsparse_clone clone\n')
+        result = self.run_steps('mkdir "$OUT/clone" && echo x > "$OUT/clone/f"\nsparse_clone clone \'/*\'\n')
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("clone", result.stderr)
 

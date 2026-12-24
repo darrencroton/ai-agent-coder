@@ -24,7 +24,7 @@ from typing import Any
 from . import judgments
 from . import state as state_mod
 
-_LEDGER_DIR_ENV_VAR = "PM_LEDGER_DIR"
+LEDGER_DIR_ENV_VAR = "PM_LEDGER_DIR"
 
 # Events that open a Developer submission.
 _ORIGIN_KINDS = {"launch", "relaunch", "steer"}
@@ -41,16 +41,16 @@ _DEVELOPER_END_KINDS = {
 }
 
 
-def ledger_dir() -> Path:
-    """`PM_LEDGER_DIR` when set and non-blank, else the skill's own `ledger/`.
-
-    The default is resolved from this file's real path, so every harness's
-    symlinked copy of the skill reaches the same directory.
-    """
-    override = os.environ.get(_LEDGER_DIR_ENV_VAR, "").strip()
-    if override:
-        return Path(override)
+def default_ledger_dir() -> Path:
+    """The skill's own `ledger/`, resolved from this file's real path, so every
+    harness's symlinked copy of the skill reaches the same directory."""
     return Path(__file__).resolve().parents[2] / "ledger"
+
+
+def ledger_dir() -> Path:
+    """`PM_LEDGER_DIR` when set and non-blank, else the skill's own `ledger/`."""
+    override = os.environ.get(LEDGER_DIR_ENV_VAR, "").strip()
+    return Path(override) if override else default_ledger_dir()
 
 
 def host_name() -> str:
@@ -333,11 +333,15 @@ def run_rows(state: dict[str, Any], events: list[dict[str, Any]]) -> list[dict[s
     return rows
 
 
-def write_run_file(run_dir: Path, token: str) -> Path:
+def write_run_file(run_dir: Path, token: str | None, directory: Path | None = None) -> Path:
     """Regenerate this run's ledger file from MAC-verified state; return its path.
 
     Load, read and write all happen under the run's own lock, so two
-    overlapping commands can never leave the older snapshot in place.
+    overlapping commands can never leave the older snapshot in place. The
+    file goes under `directory` when given, else `ledger_dir()`. With no
+    token (`stop-child` closing a run whose child never stopped it) the state
+    is read unverified, which is all the ledger, a model-performance record
+    and not evidence, ever needs from it.
     """
     with state_mod._advisory_lock(run_dir / ".lock"):
         state = state_mod._load_state_unlocked(run_dir, token)
@@ -350,6 +354,6 @@ def write_run_file(run_dir: Path, token: str) -> Path:
             "events": len(events),
             "rows": run_rows(state, events),
         }
-        path = ledger_dir() / host_name() / f"{run_id}.json"
+        path = (directory if directory is not None else ledger_dir()) / host_name() / f"{run_id}.json"
         state_mod._atomic_write_bytes(path, (json.dumps(payload, sort_keys=True, indent=2) + "\n").encode("utf-8"))
     return path

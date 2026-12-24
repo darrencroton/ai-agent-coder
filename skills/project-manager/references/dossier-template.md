@@ -58,6 +58,7 @@ nodes/*/reviews/*/orchestrator/
 - Instrument paths: <product paths that become protected once their controls pass; none>
 - Node worktree parent: `<absolute directory the owner has trusted in each harness>`
 - Results root: `<absolute directory outside the product repository, the dossier and the node worktree parent; stop-child --archive copies each node's outputs there>`
+- Ledger directory: `<absolute directory outside the product repository, the dossier, the node worktree parent and the results root; this campaign's child PMs write their per-run ledger files here and no other campaign's: launch-child --ledger-dir takes it>`
 - Protected-paths policy file: `<path in the product repository>`, SHA-256 `<digest of the file, from shasum -a 256>` (see [campaign-mode.md](campaign-mode.md) *Launching and watching a child*)
 - Git-ignored output directories: <product directories, comma-separated, or none; stop-child --archive copies each to the results root before the node worktree is removed>
 
@@ -77,10 +78,12 @@ nodes/*/reviews/*/orchestrator/
 - <name> dossier clone: `<absolute path on that host>`
 - <name> node worktree parent: `<absolute directory on that host, trusted in each harness there>`
 - <name> results root: `<absolute directory on that host>`
+- <name> ledger directory: `<absolute directory on that host>`
 - Message channel: <how the Campaign Manager and the site agents message each other>; ACK window <duration>; resends <N>
 - Transfer remotes: product `<remote URL>`, dossier `<remote URL>`; the pushes permitted: <the integration branch and `campaign/<id>/…` branches of the product, the dossier's branch and its archive branches, or narrower>
 
 ## Budgets
+- Plan-node budgets: campaign <N>; <target> <n>; <target> <n>
 - Node budget per target: <N>; task nodes <count | do not count>; a ratchet target's budget is its planned integration heads plus one
 - Campaign-wide: <N> nodes; <spend limit>
 - Child attempt budget: <N> (the --max-attempts each child PM's init uses)
@@ -92,9 +95,11 @@ nodes/*/reviews/*/orchestrator/
 - CM only: <paths the Campaign Manager alone may read, or none; every other seat is excluded from them>
 ```
 
+The `- Plan-node budgets:` line is the one `launch-child` reads, so it holds only `name number` entries separated by `;`: `campaign` is the campaign-wide limit of plan nodes (change and evidence nodes, counted from the node branches launched), and a target name is the first word of the `Target` cell of its nodes' rows in `work.md`; the lines beside it say what each limit counts, and each launch prints where it stands ([campaign-mode.md](campaign-mode.md) *The loop and its rules*, *Budgets*).
+
 For a documentation target in the Targets table, each measured statement names its record (the receipt or evidence entry) as it is written, so the acceptance claims read is a lookup.
 
-A target whose findings quote numbers says which of them need a controlled instrument: those a target or verdict rests on. The campaign's own record (run times, review rounds, questions, change sizes) is quoted from `pm dossier counts`, so a brief that makes every quoted number an instrument makes each of those one too ([campaign-mode.md](campaign-mode.md) *Trust before use*). A brief whose verdicts rest on confirming runs names the data they hold out (*A holdout stays unseen*). A target that compares runs compares their outputs by content; a build product's digest is an object of proof only when the build product itself is the claim. A brief may grant the Campaign Manager standing authority for natural or obvious choices; [campaign-mode.md](campaign-mode.md) *Purpose and authority* gives its bounds and how a use is recorded.
+A target that sets a verdict threshold on a finite sample says, in the brief or the sign-off package, the chance a correct method passes it at the planned sample size, and the cost of a multi-step instrument sequence is priced from a pilot of the whole sequence ([campaign-mode.md](campaign-mode.md) *Validation*). A target whose findings quote numbers says which of them need a controlled instrument: those a target or verdict rests on. The campaign's own record (run times, review rounds, questions, change sizes) is quoted from `pm dossier counts`, so a brief that makes every quoted number an instrument makes each of those one too ([campaign-mode.md](campaign-mode.md) *Trust before use*). A brief whose verdicts rest on confirming runs names the data they hold out (*A holdout stays unseen*). A target that compares runs compares their outputs by content; a build product's digest is an object of proof only when the build product itself is the claim. A brief may grant the Campaign Manager standing authority for natural or obvious choices; [campaign-mode.md](campaign-mode.md) *Purpose and authority* gives its bounds and how a use is recorded.
 
 ## `work.md`
 

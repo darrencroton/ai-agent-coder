@@ -44,7 +44,7 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Held because:** the one-shot reviewer path captures the report as plain text, and each harness reports usage in its own place and shape, so recording it means a per-harness parser for a number the leaderboard would show as context, not a score.
 - **Done instead:** the failure class (limit, auth, capacity, timeout, empty) is recorded per commission and rendered by class, which answers the budget question the campaign actually had (which seats fail on limits).
 - **Revisit when:** a harness exposes usage in a stable machine-readable form on the path the toolkit already captures, or an owner needs spend per seat for a budget decision the class column cannot inform.
-- **History:** 2026-11-08 proposed (sage26 item 14, second half); 2026-11-09 held.
+- **History:** 2026-11-08 proposed (sage26 item 14, second half); 2026-11-09 held; 2026-12-25 phase-g (retrospective *Spend and wall time*): only the codex harness reports tokens in anything the toolkit captures (its `tokens used` line in the review logs the child runs kept: 3,069,856 over 21 code-review commissions, 85,393 to 200,693 each, and 109,567 for one failed reading); the Claude seats, which did most of the work, report none, so no per-seat spend could be quoted from any record. Still held: one harness of five reports it, on the path the toolkit already captures, which is the trigger's first half only.
 
 ### Local-model signals in the ledger: floor-check pass rate and harness telemetry
 
@@ -130,16 +130,24 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Evidence:** uchuu-trees action item 2: the CM wrote a time ahead of the clock four times, despite a lesson recorded after the first.
 - **Held because:** times in `work.md` are the CM's notes, not evidence: the record's times come from commits and `pm dossier counts`. The lesson, take the time from `date` in the writing command, is practice, and a tool would need a schema for a table the CM edits as Markdown (see the closed dossier sidecar).
 - **Revisit when:** a wrong time misleads an owner decision or a count.
-- **History:** 2026-11-23 proposed (uchuu-trees action item 2) and held.
+- **History:** 2026-11-23 proposed (uchuu-trees action item 2) and held; 2026-12-25 phase-g: the CM wrote two times without reading the clock on 24 Dec (reading 94's launch and the dispositions' window, the clock read 20:44 and 20:46), after the lesson was recorded (D51). Still no wrong time reached an owner decision or a count, so it stays held; the rule that times come from `date`, in the command that writes them, is now in `references/campaign-mode.md` *The CM's own conduct*.
 
-### One ledger per campaign: children reading other campaigns' records
+### Claude read-only delegates run in plan mode and cannot write temporary files
 
-- **Proposed:** each campaign's children reach only that campaign's ledger records: the launcher (or `campaign-preflight --commit`) sets `PM_LEDGER_DIR` to a campaign-local directory, so the sandbox grant `launch-child` derives for the ledger covers this campaign alone, and the launcher's post-node `ledger render` reads the same directory. `pm dossier counts` and any cost record that reads the ledger follow it.
-- **Evidence:** the external panel's review of the `lab-ladder` re-pin (Mimic, 2026-12-15): with no override, `ledger_dir()` (`scripts/pm_lib/ledger.py`) is the skill's own `ledger/`, shared by every run, and Mode C grants children that directory, so a child can read the review and outcome records other campaigns tagged there. Whether two campaigns writing the one ledger at the same time is safe was not checked.
-- **Held because:** `lab-ladder` has no hold-out to protect, and every campaign so far ran one at a time on the shared ledger.
-- **Done instead:** nothing; `lab-ladder` runs on the shared ledger.
-- **Revisit when:** before any campaign with frozen targets or a hold-out is launched (Mimic's Result 3 campaign, step 6 of its paper results plan), or before two campaigns run at the same time.
-- **History:** 2026-12-15, proposed and held (owner: build it when the Result 3 campaign is prepared).
+- **Proposed:** a read-only Claude delegate (`orchestrator`'s `claude -p`, `--permission-mode plan`) that can write scratch files under its own temporary directory only, so a reading that traces an instrument's controls can run them.
+- **Evidence:** phase-g readings 41 and 48 (Opus, plan mode) could not write temporary files and traced controls instead of running them; the CM ran the controls itself (`work.md` *Follow-ups*, 20 and 21 Dec). The task-node helper that launched them was the campaign's own (`tools/task_node.py`); the mode is the orchestrator's, `scripts/delegate_contract.py:966`, `references/claude-code.md` (plan mode is "the closest tested read-only configuration", its boundary partial).
+- **Held because:** plan mode is what makes a Claude delegate read-only at all; a mode that writes scratch files is a weaker boundary, and `acceptEdits` writes the repository too. A scratch-only grant needs a sandbox the orchestrator does not start for a delegate, and a read-only delegate that runs code is a different seat (the diagnosis delegate of `references/campaign-mode.md` *Nodes*).
+- **Done instead:** a reading that needs to run a control is planned as a diagnosis, or the CM runs the control and the reading judges its output.
+- **Revisit when:** a campaign's readings need to run code more than occasionally, or `claude` gains a read-only mode that allows writes beneath one directory.
+- **History:** 2026-12-25 proposed (phase-g toolkit review) and held.
+
+### A task-node helper in the toolkit
+
+- **Proposed:** `pm.py task-node`, the read-only task node's counterpart of `review-plan`: it builds the orchestrator request from the node's task file and inline files, opens the context with the brief's `## Exclusions` and a no-delete rule, runs the delegate and records the report, so the Exclusions reach every task-node seat by construction.
+- **Evidence:** phase-g wrote `tools/task_node.py` (139 lines) in its dossier; an earlier helper omitted the Exclusions and one delegate read another campaign's results (E2), and a plan reviewer ran `rm` because `review-plan`'s prompt did not carry the rule (`review-plan` now carries both: `pm_lib/plan_review.py`). Two task seats started in the same moment also failed at `delegate_jobs.py init`, a race in the orchestrator's `current` pointer that is fixed (see the changelog).
+- **Held because:** one campaign's helper, whose shape (which files are inlined, where the report goes, the artifact root) is campaign-specific; `references/campaign-mode.md` *Nodes* now says what such a helper carries.
+- **Revisit when:** a second campaign writes the same helper, or an omission reaches a seat again.
+- **History:** 2026-12-25 proposed (phase-g toolkit review) and held.
 
 ---
 
@@ -226,6 +234,24 @@ Proposals declined with a reason that does not depend on evidence growing. Each 
 ## Built
 
 Proposals that were first held or declined and later built when the evidence changed. Kept as the record that a decision here is not final.
+
+### One ledger per campaign
+
+- **Proposed and held 2026-12-15** (the external panel's review of the `lab-ladder` re-pin, Mimic): with no override the ledger directory is the skill's own `ledger/`, shared by every run, and Mode C granted children that directory, so a child could read and write the review and outcome records other campaigns tagged there. `lab-ladder` had no hold-out to protect, so it ran on the shared ledger; the owner's rule was to build it before any campaign with frozen targets or a hold-out (Mimic's Result 3 campaign) or before two campaigns ran at once.
+- **Built 2026-12-25**, before the Result 3 campaign, with phase-g's toolkit review. The brief names `- Ledger directory:` (and a remote host's `- <name> ledger directory:`); `launch-child --ledger-dir` is required, and must be one of the brief's, whenever it does (`sandbox.brief_ledger_dirs`, `campaign.py`); the child runs with `PM_LEDGER_DIR` set to it; the derived sandbox policy grants that directory alone for writes and denies reads of the default and `PM_LEDGER_DIR` ledger directories (`sandbox.derive_policy`); the manifest records it; `campaign-preflight` checks the line (absolute, separate from the campaign's directories, writable, a note when absent); the launcher's `ledger render` line sets `PM_LEDGER_DIR` to it, which also answers the leaderboard being written into the toolkit's tree, since it now goes beside the campaign's files. `pm dossier counts` reads no ledger, so it needed no change.
+- **The concurrent-writer question, checked 2026-12-25:** safe. A run's ledger file is written only by that run's token-bearing commands, under the run's lock, atomically (`_atomic_write_bytes`, a unique temp name then `os.replace`), and run ids are unique, so two campaigns never write one file; `ledger render` reads whole files and writes only its own leaderboard atomically; `ledger tag` is the one cross-file rewrite and is for a finished run. Sharing a ledger therefore cannot corrupt it; it only lets one campaign's children read another's records, which the directory per campaign removes.
+- **Held within it:** another campaign's own ledger directory elsewhere is the owner's `denyRead` entry (as for its results); the toolkit denies only the shared default. A brief without the line keeps the shared default ledger, with a preflight note: a refusal would break every earlier brief.
+
+### Plan-node budgets checked at every launch
+
+- **Seen 2026-12-24** (phase-g `work.md` *Follow-ups*, retrospective *What went badly*): the per-target budgets (T4 8 to 16, T5 7 to 13) were passed without being raised with the owner, and the campaign-wide limit was found at 42 of 43 by accident, because the budget line in `work.md` was not kept current after 19 Dec and its *Nodes* table stopped at N9.
+- **Built 2026-12-25** in `pm_lib/budget.py` and `launch-child`: the brief's `- Plan-node budgets: campaign <N>; <target> <n>` line is the machine-read copy, and each launch prints where it stands against the campaign and the node's target, counted from the `campaign/<id>/*` branches launched (never from `work.md`'s table) and the node's `Target` cell, with a `WARNING:` when the launch reaches or passes a limit. `pm dossier counts` now says how many nodes `validation/` archived and warns when the Nodes table lacks one (phase-g's reported 17 against 45).
+- **Held within it:** a refusal at the limit, since an owner's raise is a `decisions.md` entry (phase-g's 43 to 50) the frozen brief cannot hold, so a refusal would need an owner-ruling flag read from `decisions.md`; the warning reaches the CM at the launch before the one that would exceed it, and passing it is the CM's question to the owner. A target the line does not name, and a group of targets sharing one budget (`T6 and T7 together`), are not checked.
+
+### `stop-child` closes the runs its child never stopped, and `launch-child` insists on the campaign's setup
+
+- **Seen 2026-12-22 to 24** (phase-g): four stopped children (N3, N9, X2c, X2e) stayed `active` in `pm dossier counts`, their ledger windows `open`, because a killed child never runs `pm stop`; and N19 was launched without `--setup`, the child PM asking before any Developer ran.
+- **Built 2026-12-25:** `stop-child` appends a tokenless `stop` event to each active run's `events.jsonl` (the shape `pm stop --slice-status stopped` leaves, with `data.by: stop-child`), regenerates the run's ledger file from the unverified state, and `dossier counts` reads the run as `stopped` (`campaign.close_stopped_runs`); `launch-child` refuses a launch without `--setup`, or with a file other than the pinned one, when the brief's `## Worktree setup` declares `setup.sh` (`sandbox.brief_setup_pin`). The ledger is a model-performance record and not evidence, so the unverified read is acceptable there; `run.json` itself stays as the child left it.
 
 ### A standard evidence-node runner in the toolkit
 

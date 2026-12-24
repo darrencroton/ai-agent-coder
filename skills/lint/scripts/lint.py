@@ -881,7 +881,9 @@ def sparse_excluded_prefixes(root: str) -> list[str]:
     """The paths a non-cone sparse checkout excludes (`!/<path>` lines of
     `git sparse-checkout list`), without the markers; empty when the checkout
     is not sparse. The index only marks paths that exist at HEAD, so a path
-    excluded by pattern but present only at the base is caught by these."""
+    excluded by pattern but present only at the base is caught by these. Only
+    literal negations are read: a glob or a cone-mode checkout gives none, so
+    such a path is written (README *Differential comparison*)."""
     code, out, _err = run(["git", "sparse-checkout", "list"], root)
     if code != 0:
         return []

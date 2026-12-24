@@ -341,6 +341,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="an srt base policy: run the child's tmux server, and everything it starts, inside a sandbox "
         "(macOS: srt; Linux: scripts/linux_sandbox.py); required, and matched by SHA-256, when the launcher's dossier brief pins one in ## Sandbox",
     )
+    launch_child.add_argument(
+        "--ledger-dir",
+        metavar="DIR",
+        help="the campaign's own ledger directory: the child runs with PM_LEDGER_DIR set to it and a sandboxed child may "
+        "write that directory alone; required, and one of the brief's, when the launcher's dossier brief names a ledger "
+        "directory (Allowed paths, or a remote host's)",
+    )
 
     wait_child = subparsers.add_parser(
         "wait-child", help="Show evidence of a child PM's progress; a wait returns early on a signal"
@@ -1421,9 +1428,12 @@ def _run_launch_child(args: argparse.Namespace) -> int:
         harness_command=args.harness_command,
         setup=Path(args.setup) if args.setup else None,
         sandbox=sandbox_policy,
+        ledger_dir=Path(args.ledger_dir) if args.ledger_dir is not None else None,
     )
     for warning in outcome.sandbox_warnings:
         print(f"WARNING: {warning}")
+    for line in outcome.budget_lines:
+        print(line)
     print(
         f"child launched: session={outcome.session} socket={outcome.socket} "
         f"worktree={outcome.worktree} launcher={outcome.launcher}"
@@ -1633,7 +1643,9 @@ def _print_leftover_processes(outcome: campaign.StopChildOutcome) -> None:
 
 
 def _run_stop_child(args: argparse.Namespace) -> int:
-    outcome = campaign.stop_child(Path(args.worktree), archive=Path(args.archive) if args.archive else None)
+    outcome = campaign.stop_child(
+        Path(args.worktree), archive=Path(args.archive) if args.archive else None, reason=args.reason
+    )
     if outcome.runs_error is not None:
         print(f"child runs: state root unavailable ({outcome.runs_error}); recorded reviewer process groups unknown")
     if outcome.reviewer_pgids:
@@ -1656,6 +1668,10 @@ def _run_stop_child(args: argparse.Namespace) -> int:
     else:
         server = f"tmux server {outcome.socket} still has sessions: {', '.join(outcome.remaining)}"
     print(f"stopped child: session={outcome.session} ({state}); {server}")
+    for run_id in outcome.closed_runs:
+        print(f"closed run {run_id}: the child never stopped it; a stop event and its ledger file record it")
+    if outcome.close_error is not None:
+        print(f"runs: not all closed ({outcome.close_error})")
     for line in outcome.sandbox_notes:
         print(line)
     if outcome.sandbox_error is not None:

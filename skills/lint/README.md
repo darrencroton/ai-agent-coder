@@ -182,6 +182,14 @@ The base side is linted in a copy of the base ref's tree, written byte for byte 
 git dir and ignores `export-ignore`) and removed afterwards. The working tree is
 never checked out, stashed, or otherwise disturbed.
 
+In a sparse checkout the copy leaves out what the checkout leaves out: every path
+the index marks skip-worktree, and every path a literal `!/<path>` line of
+`git sparse-checkout list` names (the non-cone form a campaign's exclusions take,
+`'/*' '!/docs/dev'`), so an excluded path never reaches `$TMPDIR`. Only those
+literal negations are read: a glob negation or a cone-mode checkout still keeps
+out what the index marks at `HEAD`, but a path that exists only at the base and
+such a pattern excludes is written, so write an exclusion as a literal `!/<path>`.
+
 ## Install safety
 
 `check` and `detect` never install. This is deliberate and load-bearing: under

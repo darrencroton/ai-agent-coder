@@ -174,6 +174,7 @@ def build_round(
         if not required.is_file():
             raise PmError(f"the node directory has no {required.name}: {required}")
     plan_text = plan_path.read_text(encoding="utf-8")
+    exclusions = _brief_exclusions(dossier)
     tool, model, effort = seat
     slug = _LABEL_UNSAFE_RE.sub("-", node.lower()).strip("-")
     if not slug:
@@ -212,6 +213,8 @@ def build_round(
     dispositioned = f"those the {prior} dispositions in the context settle" if prior_dispositions else "none"
     context = "\n\n".join(
         [
+            "THE CAMPAIGN'S EXCLUSIONS (brief.md, copied as written; they bind you: read nothing they name, by any "
+            "route, a filesystem search or git history included):\n\n" + exclusions,
             f"Node {node}, plan review round {number}. The plan lives in the campaign dossier, outside the "
             "product repository, so it is inlined here rather than listed in files; its SHA-256 is bound by "
             "the delegate policy's plan_path.",
@@ -239,6 +242,9 @@ def build_round(
         "constraints": [
             "Review the plan only; do not review or propose code.",
             "Do not build, run make or tests, or write any file.",
+            "Delete or move nothing, not even a scratch file of your own: no rm, unlink or mv.",
+            "Read nothing the campaign's Exclusions at the top of the context name, in any checkout, directory or "
+            "git history, and search no filesystem path outside the repository you are in and the files given.",
             "Cite the plan section for every finding and path:line for any claim about the product.",
             f"Do not re-raise these dispositioned items: {dispositioned}.",
         ],
@@ -357,6 +363,22 @@ def _status(step, run_dir: str, label: str) -> dict:
         return next(entry for entry in entries if entry.get("label") == label)
     except (ValueError, TypeError, AttributeError, StopIteration):
         raise PmError(f"delegate_jobs.py status gave no readable entry for {label}: {_tail(completed)}") from None
+
+
+def _brief_exclusions(dossier: Path) -> str:
+    """The dossier brief's `## Exclusions` text, which every plan reviewer's context opens with.
+
+    Fails closed: a dossier with no brief, or a brief with no such section, is refused, since a
+    review commissioned without the exclusions is one whose reviewer was never told them.
+    """
+    brief = dossier / sandbox.BRIEF_NAME
+    try:
+        text = sandbox.brief_exclusions_text(brief.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PmError(f"the dossier's brief could not be read: {brief} ({exc})") from exc
+    if not text:
+        raise PmError(f"the dossier's brief {brief} has no ## Exclusions section; a plan review carries it")
+    return text
 
 
 def _cited_decisions(plan_text: str, dossier: Path) -> str:

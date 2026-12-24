@@ -200,7 +200,8 @@ def _tables(lines: list[str]) -> list[tuple[int, int]]:
 def counts(dossier: Path, *, repo: Path | None = None, diff: str | None = None) -> list[str]:
     """The campaign's countable record as fixed, sorted output lines.
 
-    Reads only what the toolkit writes or defines: `work.md`'s Nodes table,
+    Reads only what the toolkit writes or defines: `work.md`'s Nodes table
+    (checked against the nodes archived under `validation/`),
     each `nodes/<node>/reviews/round-<N>/status.json`, each archived child run
     `validation/<node>/state/<run>/` (`run.json` and `events.jsonl`: the
     controller's own state, not its Markdown report), the open
@@ -215,11 +216,22 @@ def counts(dossier: Path, *, repo: Path | None = None, diff: str | None = None) 
     """
     lines: list[str] = []
 
+    rows = node_rows(dossier / "work.md")
     kinds: dict[str, int] = {}
-    for kind in _node_kinds(dossier / "work.md"):
-        kinds[kind] = kinds.get(kind, 0) + 1
-    lines.append(f"nodes total {sum(kinds.values())}")
+    for row in rows:
+        kinds[row["Kind"]] = kinds.get(row["Kind"], 0) + 1
+    lines.append(f"nodes total {len(rows)}")
     lines.extend(f"nodes kind {kind} {kinds[kind]}" for kind in sorted(kinds))
+    # `validation/<node>/` is written by `stop-child --archive` for each plan node, so a node
+    # there that the table lacks shows a table the CM stopped keeping.
+    archived = sorted(path.name for path in (dossier / "validation").glob("*") if path.is_dir())
+    lines.append(f"nodes archived in validation/ {len(archived)}")
+    absent = [node for node in archived if node not in {row["Id"] for row in rows}]
+    if absent:
+        lines.append(
+            f"WARNING: work.md's Nodes table lacks {len(absent)} node(s) archived in validation/: "
+            f"{', '.join(absent)}; the node counts above are stale"
+        )
 
     rounds = total = untimed_total = 0
     for reviews in sorted((dossier / "nodes").glob("*/reviews")):
@@ -270,8 +282,8 @@ def _duration(seconds: int) -> str:
     return f"seconds {seconds} = {hours}h {remainder // 60}m {remainder % 60}s"
 
 
-def _node_kinds(path: Path) -> list[str]:
-    """The Kind cell of every row of `work.md`'s Nodes table, which needs Id and Kind columns.
+def node_rows(path: Path) -> list[dict[str, str]]:
+    """Every row of `work.md`'s Nodes table as `{column: cell}`, the table needing Id and Kind columns.
 
     A Kind outside the template's three and an Id that two rows share are
     refused: the counts would otherwise quote a typo or a repeated node.
@@ -287,20 +299,21 @@ def _node_kinds(path: Path) -> list[str]:
         raise PmError(f"{path}: the '## Nodes' section needs exactly one table with Id and Kind columns")
     first, last = tables[0]
     header = [cell.strip() for cell in _cells(lines[first])]
-    id_column, kind_column = header.index("Id"), header.index("Kind")
-    kinds, ids = [], set()
+    rows: list[dict[str, str]] = []
+    ids = set()
     for line in lines[first + 2 : last + 1]:
         cells = _cells(line)
-        if len(cells) <= max(id_column, kind_column) or not cells[id_column].strip() or not cells[kind_column].strip():
+        need = max(header.index("Id"), header.index("Kind"))
+        if len(cells) <= need or not cells[header.index("Id")].strip() or not cells[header.index("Kind")].strip():
             raise PmError(f"{path}: a Nodes row has no Id or Kind: {line.strip()!r}")
-        node, kind = cells[id_column].strip(), cells[kind_column].strip()
-        if kind not in _KINDS:
-            raise PmError(f"{path}: node {node!r} has Kind {kind!r}, not one of {', '.join(_KINDS)}")
-        if node in ids:
-            raise PmError(f"{path}: two Nodes rows have the Id {node!r}")
-        ids.add(node)
-        kinds.append(kind)
-    return kinds
+        row = {name: cells[index].strip() if index < len(cells) else "" for index, name in enumerate(header)}
+        if row["Kind"] not in _KINDS:
+            raise PmError(f"{path}: node {row['Id']!r} has Kind {row['Kind']!r}, not one of {', '.join(_KINDS)}")
+        if row["Id"] in ids:
+            raise PmError(f"{path}: two Nodes rows have the Id {row['Id']!r}")
+        ids.add(row["Id"])
+        rows.append(row)
+    return rows
 
 
 def _utc(path: Path, stamp: object) -> datetime:
@@ -358,7 +371,17 @@ def _run_state(run_dir: Path) -> tuple[str, str, int | None, int]:
         raise PmError(f"cannot read {run_dir / 'events.jsonl'}: {exc}") from exc
     stamps = [stamp for event in events if (stamp := state_mod.parse_event_ts(event.get("ts"))) is not None]
     seconds = int(round((max(stamps) - min(stamps)).total_seconds())) if stamps else None
-    return str(data["status"]), str(data.get("stop_reason")), seconds, sum(attempts)
+    status, stop = str(data["status"]), str(data.get("stop_reason"))
+    # A child the CM stopped never ran `pm stop`, so its signed state still says `active`;
+    # `stop-child` left this event, tokenless, in its place.
+    closing = [
+        event
+        for event in events
+        if isinstance(event.get("data"), dict) and event["data"].get("by") == state_mod.STOPPED_BY_STOP_CHILD
+    ]
+    if status == "active" and closing:
+        status, stop = "stopped", str(closing[-1].get("note"))
+    return status, stop, seconds, sum(attempts)
 
 
 def _diff_counts(repo: Path, diff: str) -> list[str]:

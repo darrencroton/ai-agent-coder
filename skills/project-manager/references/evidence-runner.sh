@@ -18,7 +18,9 @@
 # states.
 #
 # Provided here, so a runner adds none of them itself:
-#   sparse_clone DEST PATTERN...  clone this repository at the measured head to $OUT/DEST, limited to the patterns (the brief's exclusions read '/*' '!/docs/dev').
+#   sparse_clone DEST PATTERN...  clone this repository at the measured head to $OUT/DEST, limited to the patterns (the brief's exclusions read '/*' '!/docs/dev'); at
+#     least one pattern is required, since a clone with none checks out the excluded paths. It is made from the node worktree, a worktree of the product repository,
+#     and a clone of a clone is never made (a clone's checkout may hold what its source's patterns exclude, and the second clone copies it).
 #     Inside a sandbox the clone needs filesystem.allowGitConfig in the base policy, since srt denies .git/config writes beneath the worktree.
 #   require FILE [EXPECTED]  stop unless $OUT/FILE is a non-empty file (with its trailing newline stripped equal to EXPECTED, if given), e.g. require build.status 0.
 #   declared files  measure declares its log and status file, expect FILE... declares the outputs a stage must write; before the manifest each must exist and
@@ -87,17 +89,19 @@ require() {
 }
 # sparse_clone DEST PATTERN...: clone this worktree's repository at
 # $EXPECTED_HEAD to $OUT/DEST, for a measurement that needs a pristine
-# checkout of the measured commit; with patterns, only those are checked out.
+# checkout of the measured commit; only the patterns are checked out, and
+# there must be some: every clone a seat or a runner makes leaves out the
+# brief's excluded paths ('/*' '!/docs/dev'), and one made without patterns
+# checks them out.
 # shellcheck disable=SC2329 # called by the steps the Campaign Manager adds below
 sparse_clone() {
   _ev_dest=$1
   shift
+  [ "$#" -gt 0 ] || die "sparse_clone needs the patterns to check out ('/*' and a '!/<path>' for each exclusion), never none"
   # An empty template: the default one copies hook samples into the clone's
   # .git/hooks, which a sandbox denies, and the clone needs no hooks.
   git clone -q --no-checkout --template= -- "$PWD" "$OUT/$_ev_dest" || die "cannot clone into $OUT/$_ev_dest"
-  if [ "$#" -gt 0 ]; then
-    git -C "$OUT/$_ev_dest" sparse-checkout set --no-cone -- "$@" || die "cannot set the sparse patterns in $OUT/$_ev_dest"
-  fi
+  git -C "$OUT/$_ev_dest" sparse-checkout set --no-cone -- "$@" || die "cannot set the sparse patterns in $OUT/$_ev_dest"
   git -C "$OUT/$_ev_dest" checkout -q "$EXPECTED_HEAD" || die "cannot check out $EXPECTED_HEAD in $OUT/$_ev_dest"
   _ev_clone_head=$(git -C "$OUT/$_ev_dest" rev-parse HEAD) || die "git rev-parse failed in $OUT/$_ev_dest"
   [ "$_ev_clone_head" = "$EXPECTED_HEAD" ] || die "the clone's HEAD is $_ev_clone_head, not $EXPECTED_HEAD"
@@ -200,7 +204,13 @@ ctx "started_utc=$_ev_t"
 # it cannot run at all, stops with `require`. Parallel readers (a --jobs, a pool)
 # are sized by the disk they share, not the processors, and the node's estimate
 # covers every step (campaign-mode.md *Nodes*); on a spinning disk, say, many
-# readers seek more than they read.
+# readers seek more than they read. A time rule for the child to watch (the
+# longest a step may run before it tells the Campaign Manager) is stated per
+# `measure` step, never per line of the step's log: one line can cover several
+# long boxes, and a rule on it trips while each box progresses. A control that
+# plants a link (a symlink to a volume, to a directory outside $OUT) removes it
+# when its step ends, since a tool that follows links, a glob or a hash of $OUT
+# among them, would otherwise walk whatever the link names.
 echo "run.sh: example 1, the measured commit"
 measure commit.log commit.status git log -1 --format=%H
 echo "run.sh: example 2, a build or test command"
