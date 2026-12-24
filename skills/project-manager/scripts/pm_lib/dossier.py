@@ -114,7 +114,8 @@ def _entry_fields(text: str, start: int) -> dict[str, str]:
 
 def decision_fields(dossier: Path, decision_id: str) -> dict[str, str] | None:
     """The fields of `decisions.md`'s `## <decision_id>: <title>` entry (`D<n>`), `At` excluded; None when
-    the file or the entry is absent. PmError when two entries carry the id, since which one governs would be a guess."""
+    the file or the entry is absent. PmError when two entries carry the id, or the entry a field label twice,
+    since which one governs would be a guess."""
     path = dossier / "decisions.md"
     try:
         text = path.read_bytes().decode("utf-8") if path.is_file() else ""
@@ -123,7 +124,15 @@ def decision_fields(dossier: Path, decision_id: str) -> dict[str, str] | None:
     headings = list(re.finditer(rf"^## {re.escape(decision_id)}: .*$", text, re.MULTILINE))
     if len(headings) > 1:
         raise PmError(f"{path} has {len(headings)} entries headed {decision_id}")
-    return _entry_fields(text, headings[0].end()) if headings else None
+    if not headings:
+        return None
+    following = _HEADING_RE.search(text, headings[0].end())
+    body = text[headings[0].end() : following.start() if following else len(text)]
+    labels = [match.group(1) for line in body.splitlines() if (match := _FIELD_LINE_RE.match(line))]
+    repeated = sorted({label for label in labels if labels.count(label) > 1})
+    if repeated:
+        raise PmError(f"{path}: the entry {decision_id} carries {', '.join(repeated)} more than once")
+    return _entry_fields(text, headings[0].end())
 
 
 def set_head(dossier: Path, *, node: str, head: str) -> bool:

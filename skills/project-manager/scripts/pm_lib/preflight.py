@@ -453,6 +453,11 @@ def campaign_preflight(
         if not head and owner
         else (0, "", "")
     )
+    if re.fullmatch(r"campaign/[^/]+/.+", integration_branch):
+        fail(
+            f"integration branch {integration_branch} is not under campaign/<id>/",
+            "every branch there counts as a plan node against the brief's budgets (launch-child); name it elsewhere",
+        )
     if name_code != 0:
         fail(
             f"integration branch {integration_branch} is a valid branch name",
@@ -869,6 +874,10 @@ def campaign_preflight(
             else:
                 ok(name)
             directory("ledger directory", ledger_dir)
+            try:
+                sandbox.prepare_shared_ledger_dirs()
+            except PmError as exc:
+                fail("the shared ledger directories a sandboxed child is denied exist", str(exc))
 
     # The plan-node budgets `launch-child` reports against (budget.py).
     try:

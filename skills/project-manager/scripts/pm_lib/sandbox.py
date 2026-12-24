@@ -617,6 +617,7 @@ def derive_policy(
     extra_read: Iterable[Path | str] = (),
     exclusions: Iterable[str] = (),
     ledger_dir: Path | None = None,
+    campaign_dirs: dict[str, Path | None] | None = None,
 ) -> dict[str, Any]:
     """The server's effective policy: `base` plus the toolkit's grants and
     denies for `worktree` on `branch`. `base` is not mutated.
@@ -628,11 +629,11 @@ def derive_policy(
     (`pm_inside`, Mode C), the ledger directory: `ledger_dir`, the
     campaign's own, when `launch-child` was given one, else `PM_LEDGER_DIR`
     or the skill's default (`ledger.ledger_dir`). With a campaign's own, the
-    directory is checked here, where it is granted (`ledger_dir_refusals`,
-    with the worktree, the common dir, the control root and `tmpdir`), and
+    directory is resolved and checked here, where it is granted, and the
+    resolved path granted (`ledger_dir_refusals`, with `campaign_dirs`, the
+    worktree, the common dir, the control root and `tmpdir`), and
     `shared_ledger_dirs` gain a read deny, since they hold other campaigns'
-    records; each is created first if absent, because the Linux launcher drops
-    a rule for a path that does not exist. `denyWrite`, which `srt`
+    records (`prepare_shared_ledger_dirs` first). `denyWrite`, which `srt`
     ranks above every grant, gains `_repository_denies` and, when the PM runs
     outside (Mode B), the state root `<git dir>/pm`. Reads gain the
     worktree, the common dir, the toolkit checkout and `extra_read`; reads
@@ -692,9 +693,11 @@ def derive_policy(
     if pm_inside and ledger_dir is None:
         allow_write.append(_literal(_real(ledger.ledger_dir())))
     elif pm_inside:
+        own_ledger = _real(ledger_dir)
         refusals = ledger_dir_refusals(
-            ledger_dir,
+            own_ledger,
             {
+                **(campaign_dirs or {}),
                 "the worktree": worktree,
                 "the common git dir": common,
                 "the control root": control_root,
@@ -703,13 +706,9 @@ def derive_policy(
         )
         if refusals:
             raise PmError(f"the campaign's ledger directory {ledger_dir} is refused: {'; '.join(refusals)}")
-        allow_write.append(_literal(_real(ledger_dir)))
-        for shared in shared_ledger_dirs():
-            try:
-                shared.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                raise PmError(f"the shared ledger directory {shared} could not be created to deny it: {exc}") from exc
-            ledger_denies.append(_real(shared))
+        prepare_shared_ledger_dirs()
+        allow_write.append(_literal(own_ledger))
+        ledger_denies = shared_ledger_dirs()
 
     filesystem["denyWrite"] += _repository_denies(worktree, git_dir, common, _real(control_root))
     if not pm_inside:
@@ -2221,13 +2220,33 @@ def brief_ledger_dir(text: str, host: str | None = None) -> Path | None:
 
 def shared_ledger_dirs() -> list[Path]:
     """The ledger directories other campaigns' records may be in: the skill's
-    default and, when it names another, the inherited `PM_LEDGER_DIR`, made
-    absolute as `pm` would resolve it here."""
-    shared = [ledger.default_ledger_dir()]
-    inherited = Path(os.path.abspath(ledger.ledger_dir()))
+    default and, when it names another, the inherited `PM_LEDGER_DIR`, each
+    resolved (`_real`: a relative path against the working directory, and
+    symbolic links before any `..`)."""
+    shared = [_real(ledger.default_ledger_dir())]
+    inherited = _real(ledger.ledger_dir())
     if inherited != shared[0]:
         shared.append(inherited)
     return shared
+
+
+def prepare_shared_ledger_dirs() -> None:
+    """On Linux, create each of `shared_ledger_dirs` that is absent: the Linux
+    launcher drops a deny rule naming a path that does not exist, so a
+    directory another campaign made later would be readable. Elsewhere
+    nothing: a deny of a missing path holds. PmError, saying what to do, when
+    one cannot be created."""
+    if not _linux():
+        return
+    for shared in shared_ledger_dirs():
+        try:
+            shared.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise PmError(
+                f"the shared ledger directory {shared}, whose reads a sandboxed child is denied, does not exist and"
+                f" could not be created ({exc}); on Linux the deny needs it to exist: create it by hand"
+                f" (mkdir -p {shlex.quote(str(shared))})"
+            ) from exc
 
 
 def ledger_dir_refusals(ledger_dir: Path, campaign_dirs: dict[str, Path | None]) -> list[str]:
@@ -2255,7 +2274,11 @@ def ledger_dir_refusals(ledger_dir: Path, campaign_dirs: dict[str, Path | None])
     protected: list[tuple[str, Path | None]] = [
         ("the toolkit checkout", toolkit_root()),
         ("the tmux socket directory", _socket_dir()),
-        *(("a shared ledger directory", path) for path in shared_ledger_dirs()),
+        *zip(
+            ("the toolkit's default ledger directory", "the inherited PM_LEDGER_DIR"),
+            shared_ledger_dirs(),
+            strict=False,
+        ),
         *campaign_dirs.items(),
     ]
     for name, target in protected:

@@ -95,7 +95,7 @@ nodes/*/reviews/*/orchestrator/
 - CM only: <paths the Campaign Manager alone may read, or none; every other seat is excluded from them>
 ```
 
-The `- Plan-node budgets:` line is the one `launch-child` reads, so it holds only `name number` entries separated by `;`: `campaign` is the campaign-wide limit of plan nodes (change and evidence nodes, counted from the node branches launched), and a target name is the first word of the `Target` cell of its nodes' rows in `work.md`; the lines beside it say what each limit counts, and each launch prints where it stands ([campaign-mode.md](campaign-mode.md) *The loop and its rules*, *Budgets*).
+The `- Plan-node budgets:` line is the one `launch-child` reads, so it holds only `name number` entries separated by `;`: `campaign` is the campaign-wide limit of plan nodes (change and evidence nodes, counted from the node branches launched), and a target name is the first word of the `Target` cell of its nodes' rows in `work.md`; the lines beside it say what each limit counts, and each launch prints where it stands ([campaign-mode.md](campaign-mode.md) *The loop and its rules*, *Budgets*). Every branch under `campaign/<id>/` counts as a plan node, so the integration branch and any other branch the campaign keeps go elsewhere (`campaign-preflight` fails an integration branch there).
 
 For a documentation target in the Targets table, each measured statement names its record (the receipt or evidence entry) as it is written, so the acceptance claims read is a lookup.
 

@@ -414,19 +414,28 @@ class TestDerivePolicy(DerivationTestCase):
             for deny in self.escape_denies():
                 self.assertIn(deny, policy["filesystem"]["denyWrite"])
 
-    def test_a_campaign_ledger_directory_is_the_only_ledger_grant_and_the_shared_ones_are_made_and_denied(self) -> None:
+    def test_a_campaign_ledger_directory_is_the_only_ledger_grant_and_the_shared_ones_are_denied(self) -> None:
         own = self.worktree.parent / "campaign-ledger"
         own.mkdir()
-        inherited = self.worktree.parent / "inherited-ledger"  # absent: made, so a Linux deny is not dropped
+        inherited = self.worktree.parent / "inherited-ledger"  # absent: a macOS deny of it holds as it is
         with mock.patch.dict(os.environ, {ledger.LEDGER_DIR_ENV_VAR: str(inherited)}):
             policy = self.derive(pm_inside=True, ledger_dir=own)
             shared = sandbox.shared_ledger_dirs()
+            self.assertFalse(inherited.exists())
+            with _ON_LINUX:  # where the launcher drops a deny of a missing path, so it is made first
+                sandbox.prepare_shared_ledger_dirs()
+            self.assertTrue(inherited.is_dir())
         allow = policy["filesystem"]["allowWrite"]
         self.assertEqual(allow[-2:], [_literal(_real(own)), self.transcripts()])
         self.assertNotIn(_literal(_real(ledger.ledger_dir())), allow)
-        self.assertEqual(policy["filesystem"]["denyRead"], [_literal(path) for path in sorted(map(_real, shared))])
-        self.assertTrue(inherited.is_dir())
+        self.assertEqual(policy["filesystem"]["denyRead"], [_literal(path) for path in sorted(shared)])
         self.assertEqual(self.derive(pm_inside=True)["filesystem"]["denyRead"], [])
+
+    def test_an_inherited_ledger_directory_resolves_a_symbolic_link_before_its_dot_dot(self) -> None:
+        (self.worktree.parent / "deep" / "inner").mkdir(parents=True)
+        (self.worktree.parent / "link").symlink_to(self.worktree.parent / "deep" / "inner")
+        with mock.patch.dict(os.environ, {ledger.LEDGER_DIR_ENV_VAR: str(self.worktree.parent / "link/../ledger")}):
+            self.assertEqual(sandbox.shared_ledger_dirs()[-1], _real(self.worktree.parent / "deep") / "ledger")
 
     def test_a_campaign_ledger_directory_overlapping_a_shared_ledger_or_the_worktree_is_refused(self) -> None:
         for overlapping in (ledger.ledger_dir() / "campaign-x", ledger.ledger_dir().parent, self.worktree / "ledger"):

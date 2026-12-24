@@ -797,6 +797,14 @@ class TestLedgerDirectoryAndBudgets(PreflightTestCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn(f"todo  ledger directory {self.repo.parent / 'absent'} exists and is writable", out)
 
+    def test_an_integration_branch_under_a_campaigns_node_branches_fails(self) -> None:
+        code, out, err = self.run_cli(
+            ["campaign-preflight", "--dossier", str(self.dossier), "--repo", str(self.repo)]
+            + ["--integration-branch", "campaign/t/integration"]
+        )
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("integration branch campaign/t/integration is not under campaign/<id>/", self.failures(out))
+
     def test_a_budgets_line_that_is_not_a_name_and_a_number_per_entry_fails(self) -> None:
         self.with_lines(budgets="campaign 3; T1 many")
         code, out, err = self.preflight()

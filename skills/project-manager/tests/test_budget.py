@@ -69,7 +69,11 @@ class TestPlanNodeBudgets(PmTestCase):
         for remote_node in ("x", "y"):
             self._git("update-ref", f"refs/remotes/siteb/campaign/t/{remote_node}", "HEAD")
         lines = self.lines("a", launched=("x",), line="- Plan-node budgets: campaign 9; T1 2\n")
-        self.assertEqual(lines[0], "budget: the campaign: plan node 3 of 9")
+        self.assertEqual(
+            lines[0],
+            "budget: the campaign: plan node 3 of 9 (counted from the node branches in this clone: a lower bound"
+            " unless every host's node branches were fetched before this launch)",
+        )
         self.assertEqual(
             lines[1],
             "budget: target T1: plan node 1 of 2 (a lower bound: 2 launched node(s) have no Target in work.md's"
@@ -92,9 +96,17 @@ class TestPlanNodeBudgets(PmTestCase):
 
     def test_a_raise_is_a_decision_whose_actor_is_the_owner(self) -> None:
         dossier = self.brief().parent
-        (dossier / "decisions.md").write_text("## D1: a CM call\n- Actor: CM\n\n## D2: raise T1\n- Actor: owner\n")
+        (dossier / "decisions.md").write_text(
+            "## D1: a CM call\n- Actor: CM\n\n## D2: raise T1\n- Actor: owner\n\n"
+            "## D3: raise T2\n- Actor: owner\n- Actor: CM\n"
+        )
         budget.check_owner_raise(dossier, "D2")
-        for raise_id, refusal in (("D1", "Actor is 'CM'"), ("D3", "no entry headed"), ("2", "not a decision id")):
+        for raise_id, refusal in (
+            ("D1", "Actor is 'CM'"),
+            ("D3", "carries Actor more than once"),
+            ("D4", "no entry headed"),
+            ("2", "not a decision id"),
+        ):
             with self.subTest(raise_id), self.assertRaises(PmError) as caught:
                 budget.check_owner_raise(dossier, raise_id)
             self.assertIn(refusal, str(caught.exception))

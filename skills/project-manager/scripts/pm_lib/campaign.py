@@ -51,9 +51,8 @@ import shlex
 import shutil
 import signal
 import subprocess
-import tempfile
 import time
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -314,9 +313,13 @@ class _ChildLaunch:
     dossier_commit: str | None = None
     # The brief's `product:` exclusions (`sandbox.brief_product_exclusions`).
     exclusions: list[str] = field(default_factory=list)
-    # The campaign's ledger directory the child writes (`--ledger-dir`), the
-    # budget lines this launch prints and the owner's raise it names.
+    # The campaign's ledger directory the child writes (`--ledger-dir`),
+    # resolved, with its identity and the campaign directories it was checked
+    # against (`_recheck_ledger_dir`); the budget lines this launch prints and
+    # the owner's raise it names.
     ledger_dir: Path | None = None
+    ledger_identity: tuple[int, int] | None = None
+    ledger_campaign_dirs: dict[str, Path] = field(default_factory=dict)
     budget_lines: list[str] = field(default_factory=list)
     budget_raise: str | None = None
 
@@ -418,24 +421,27 @@ def launch_child(
     it started would kill it; a failure before it started removes only the
     directories this launch created (see `_start_child_session`).
     """
-    launch = _check_launch_preconditions(
-        repo=repo,
-        base=base,
-        branch=branch,
-        worktree=worktree,
-        prompt_file=prompt_file,
-        harness=harness,
-        model=model,
-        effort=effort,
-        socket=socket,
-        harness_command=harness_command,
-        setup=setup,
-        sandbox=sandbox,
-        ledger_dir=ledger_dir,
-        host=host,
-        budget_raise=budget_raise,
-    )
-    launcher = _create_node_worktree(launch)
+    # Two launches counting the same campaign's budget at once could both take its last slot, so the count
+    # and the branch it counts are made under one lock.
+    with _campaign_lock(repo, branch):
+        launch = _check_launch_preconditions(
+            repo=repo,
+            base=base,
+            branch=branch,
+            worktree=worktree,
+            prompt_file=prompt_file,
+            harness=harness,
+            model=model,
+            effort=effort,
+            socket=socket,
+            harness_command=harness_command,
+            setup=setup,
+            sandbox=sandbox,
+            ledger_dir=ledger_dir,
+            host=host,
+            budget_raise=budget_raise,
+        )
+        launcher = _create_node_worktree(launch)
     left_behind = _left_behind(launch.branch, launch.worktree)
     apply_exclusions(launch.worktree, launch.exclusions, left_behind=left_behind)
     _run_worktree_setup(launch)
@@ -463,6 +469,17 @@ def launch_child(
         sandbox_warnings=launch.sandbox_warnings,
         budget_lines=launch.budget_lines,
     )
+
+
+def _campaign_lock(repo: Path, branch: str) -> AbstractContextManager[None]:
+    """For a node branch `campaign/<id>/<node>`, the advisory lock `<common git dir>/pm-campaign-<id>.lock`
+    (`state._advisory_lock`), which `launch_child` holds from the budget count through the branch's creation;
+    for any other branch, nothing."""
+    parts = branch.split("/")
+    if len(parts) != 3 or parts[0] != "campaign" or not parts[1] or parts[1] in (".", ".."):
+        return nullcontext()
+    common = Path(git_ops.git(git_ops.resolve_repo(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    return state_mod._advisory_lock(common / f"pm-campaign-{parts[1]}.lock")
 
 
 def _check_launch_preconditions(
@@ -536,6 +553,8 @@ def _check_launch_preconditions(
     pin: str | None = None
     setup_pin: str | None = None
     brief_ledger: Path | None = None
+    ledger_identity: tuple[int, int] | None = None
+    ledger_campaign_dirs: dict[str, Path] = {}
     exclusions: list[str] = []
     budget = budget_mod.LaunchBudget()
     if brief is not None:
@@ -584,11 +603,16 @@ def _check_launch_preconditions(
                 "with --budget-raise D<n> naming it"
             )
         # The one thing made before the refusals below: an empty directory, so the sandbox's write grant
-        # (which names it) and the child's first ledger write find it.
+        # (which names it) and the child's first ledger write find it. From here the launch uses the directory
+        # as resolved now, and `_recheck_ledger_dir` refuses it if that has changed by the session's start.
         try:
             ledger_dir.mkdir(parents=True, exist_ok=True)
+            ledger_dir = Path(os.path.realpath(ledger_dir))
+            status = os.stat(ledger_dir)
         except OSError as exc:
             raise PmError(f"--ledger-dir {ledger_dir} could not be created: {exc}") from exc
+        ledger_identity = (status.st_dev, status.st_ino)
+        ledger_campaign_dirs = {"the dossier": brief.parent, "the product repository": repo}
     if pin is not None and sandbox is None:
         raise PmError(
             f"the launcher's dossier brief {brief} pins a sandbox policy, SHA-256 `{pin}`; launch with --sandbox "
@@ -704,6 +728,8 @@ def _check_launch_preconditions(
         dossier_commit=dossier_commit,
         exclusions=exclusions,
         ledger_dir=ledger_dir,
+        ledger_identity=ledger_identity,
+        ledger_campaign_dirs=ledger_campaign_dirs,
         budget_lines=budget.lines,
         budget_raise=budget_raise,
     )
@@ -715,7 +741,8 @@ def _campaign_ledger_dir(
     """The campaign's ledger directory for a launch under `brief`: `given` (`--ledger-dir`), which must be
     `named`, the brief's line for `host` (`sandbox.brief_ledger_dir`), and pass `sandbox.ledger_dir_refusals`
     against the dossier, the product repository and the node worktree (the brief's node worktree parent and
-    results root are `campaign-preflight`'s to check). PmError otherwise."""
+    results root are `campaign-preflight`'s to check); on Linux the shared ledger directories must exist or be
+    made (`sandbox.prepare_shared_ledger_dirs`). PmError otherwise, before anything is created."""
     label = "Ledger directory" if host is None else f"{host} ledger directory"
     if named is None:
         raise PmError(
@@ -740,7 +767,26 @@ def _campaign_ledger_dir(
     )
     if refusals:
         raise PmError(f"the campaign's ledger directory {named} is refused: {'; '.join(refusals)}")
+    sandbox_mod.prepare_shared_ledger_dirs()
     return named
+
+
+def _recheck_ledger_dir(launch: _ChildLaunch) -> None:
+    """PmError when the launch's ledger directory, resolved and identified at the preconditions, no longer
+    resolves to the same directory: setup ran on the host in between, and the child is given, and a sandboxed
+    child granted, the path checked then."""
+    if launch.ledger_dir is None:
+        return
+    try:
+        status = os.stat(launch.ledger_dir)
+        same = Path(os.path.realpath(launch.ledger_dir)) == launch.ledger_dir
+    except OSError:
+        same = False
+    if not same or (status.st_dev, status.st_ino) != launch.ledger_identity:
+        raise PmError(
+            f"the campaign's ledger directory {launch.ledger_dir} changed after it was checked (setup ran in "
+            f"between); {_left_behind(launch.branch, launch.worktree)}"
+        )
 
 
 def _committed_node_dir(prompt_file: Path) -> tuple[Path | None, str | None]:
@@ -895,29 +941,25 @@ def run_setup_script(script: Path, content: bytes, worktree: Path, *, log: Path,
     will do.
 
     What runs is `content`, the bytes the caller read and hashed, never
-    `script` read again: they are written to a temporary file this process
-    creates, readable by its user alone, and `sh` runs that copy, so a
-    replacement of `script` after its pin was checked cannot run. The copy is
-    removed afterwards; `$0` in the script names the copy, not `script`."""
+    `script` read again: `sh -c <content> <script>`, so a replacement of
+    `script` after its pin was checked cannot run, `$0` names `script` and
+    stdin is inherited. Content that is not UTF-8 text or holds a NUL byte
+    (which no command-line argument can carry) is refused."""
     env = sessions.seat_environ()
     try:
-        copy = tempfile.NamedTemporaryFile(prefix="pm-setup-", suffix=".sh")
-    except OSError as exc:
-        raise PmError(f"worktree setup {script} could not be copied to run ({exc}); {left_behind}") from exc
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise PmError(f"worktree setup {script} is not UTF-8 text ({exc}); {left_behind}") from exc
+    if "\0" in text:
+        raise PmError(f"worktree setup {script} holds a NUL byte, which sh -c cannot be given; {left_behind}")
     try:
         handle = log.open("w", encoding="utf-8")
     except OSError as exc:
-        copy.close()
         raise PmError(f"worktree setup log could not be opened at {log} ({exc}); {left_behind}") from exc
-    with handle, copy:
-        try:
-            copy.write(content)
-            copy.flush()
-        except OSError as exc:
-            raise PmError(f"worktree setup {script} could not be copied to run ({exc}); {left_behind}") from exc
+    with handle:
         try:
             process = subprocess.Popen(
-                ["sh", copy.name],
+                ["sh", "-c", text, str(script)],
                 cwd=worktree,
                 env=env,
                 stdout=handle,
@@ -1033,6 +1075,7 @@ def _start_child_session(launch: _ChildLaunch, launcher: Path) -> None:
     started), any server answering on the socket.
     """
     branch, worktree, session, socket = launch.branch, launch.worktree, launch.session, launch.socket
+    _recheck_ledger_dir(launch)
     directory = campaign_dir(worktree)
     env = {
         "PM_TMUX_SOCKET": socket,
@@ -1127,6 +1170,7 @@ def _start_child_session(launch: _ChildLaunch, launcher: Path) -> None:
                 extra_read=[launch.launcher_dir] if launch.launcher_dir is not None else [],
                 exclusions=launch.exclusions,
                 ledger_dir=launch.ledger_dir,
+                campaign_dirs=launch.ledger_campaign_dirs,
             )
             sandbox_mod.check_binaries(policy)
             attach = sandbox_mod.derive_attach_policy(launch.base_policy, socket=socket, control_root=control_root)

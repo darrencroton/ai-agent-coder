@@ -1424,7 +1424,7 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
     @unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server")
     def test_the_pinned_bytes_run_even_when_the_script_is_replaced_after_the_check(self) -> None:
         script = self.dossier / "setup.sh"
-        script.write_text("printf pinned > .pm/ran\n", encoding="utf-8")
+        script.write_text("printf pinned > .pm/ran\nprintf '%s' \"$0\" > .pm/zero\n", encoding="utf-8")
         pin = hashlib.sha256(script.read_bytes()).hexdigest()
         self.write_campaign_brief(setup=f"- `setup.sh` in this dossier, SHA-256 `{pin}`")
 
@@ -1439,6 +1439,7 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
         self.assertEqual(code, 0, out + err)
         self.assertEqual(start.call_args.args[0].setup, script.resolve())
         self.assertEqual((self.worktree.resolve() / ".pm" / "ran").read_text(encoding="utf-8"), "pinned")
+        self.assertEqual((self.worktree.resolve() / ".pm" / "zero").read_text(encoding="utf-8"), str(script.resolve()))
 
     def test_a_brief_without_this_hosts_ledger_directory_or_a_launch_naming_another_is_refused(self) -> None:
         self.write_campaign_brief(ledger="## Allowed paths\n- Results root: `/r`\n")
@@ -1456,12 +1457,24 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
 
     def test_a_ledger_directory_overlapping_a_shared_ledger_or_the_campaign_is_refused(self) -> None:
         shared = sandbox.shared_ledger_dirs()[-1]
-        for label, own in (("inside a shared ledger", shared / "campaign"), ("holding the dossier", self.repo.parent)):
+        for label, own, why in (
+            ("inside the inherited ledger", shared / "campaign", "is inside the inherited PM_LEDGER_DIR"),
+            ("holding the dossier", self.repo.parent, "is an ancestor of the dossier"),
+        ):
             with self.subTest(label):
                 self.write_campaign_brief(ledger=f"## Allowed paths\n- Ledger directory: `{own}`\n")
                 argv = CampaignTestCase.launch_argv(self, self.harness) + ["--ledger-dir", str(own)]
-                self.assert_refused(argv, f"the campaign's ledger directory {own} is refused")
+                self.assert_refused(argv, f"the campaign's ledger directory {own} is refused", why)
         self.assertFalse((shared / "campaign").exists())
+
+    def test_a_launch_waits_for_another_launch_of_the_same_campaign(self) -> None:
+        self.write_campaign_brief(budgets="- Plan-node budgets: campaign 1\n")
+        argv = self.launch_argv(self.harness, branch="campaign/t/node-1")
+        with (
+            mock.patch.object(state_mod, "_LOCK_TIMEOUT_SECONDS", 0.2),
+            state_mod._advisory_lock(self.repo / ".git" / "pm-campaign-t.lock"),
+        ):
+            self.assert_refused(argv, "could not acquire", "pm-campaign-t.lock")
 
     def test_a_launch_flag_needing_a_brief_is_refused_without_one(self) -> None:
         for flag, value in (("--ledger-dir", str(self.ledger)), ("--host", "siteb"), ("--budget-raise", "D1")):
@@ -1474,7 +1487,7 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
         with mock.patch.object(campaign, "_start_child_session") as start:
             code, out, err = self.run_cli(self.launch_argv(self.harness))
         self.assertEqual(code, 0, out + err)
-        self.assertEqual(start.call_args.args[0].ledger_dir, self.ledger)
+        self.assertEqual(start.call_args.args[0].ledger_dir, Path(os.path.realpath(self.ledger)))
         self.assertTrue(self.ledger.is_dir())
 
     def write_budgeted_campaign(self) -> None:
@@ -2201,14 +2214,16 @@ class TestLaunchWiresTheLedger(SandboxLaunchTestCase):
         ):
             code, out, err = self.run_cli(self.launch_argv(self.harness) + ["--sandbox", str(self.policy)])
         self.assertEqual(code, 0, out + err)
-        self.assertEqual(derive.call_args.kwargs["ledger_dir"], self.ledger)
+        real = os.path.realpath(self.ledger)
+        self.assertEqual(derive.call_args.kwargs["ledger_dir"], Path(real))
+        self.assertEqual(derive.call_args.kwargs["campaign_dirs"]["the dossier"], self.dossier.resolve())
         policy = json.loads((self.control_dir(CHILD_SOCKET) / "policy.json").read_text(encoding="utf-8"))
-        self.assertIn({"path": os.path.realpath(self.ledger), "literal": True}, policy["filesystem"]["allowWrite"])
+        self.assertIn({"path": real, "literal": True}, policy["filesystem"]["allowWrite"])
         for shared in sandbox.shared_ledger_dirs():
             self.assertIn({"path": os.path.realpath(shared), "literal": True}, policy["filesystem"]["denyRead"])
         env = start_session.call_args.args[4]
-        self.assertEqual(env[ledger.LEDGER_DIR_ENV_VAR], str(self.ledger))
-        self.assertEqual(campaign.load_manifest(self.worktree.resolve())["ledger_dir"], str(self.ledger))
+        self.assertEqual(env[ledger.LEDGER_DIR_ENV_VAR], real)
+        self.assertEqual(campaign.load_manifest(self.worktree.resolve())["ledger_dir"], real)
 
 
 @unittest.skipUnless(_HAS_TMUX, "tmux is required to host the marked server")
@@ -2539,17 +2554,20 @@ class TestSandboxedChild(SandboxLaunchTestCase):
         self.assertFalse(self.control.exists())
 
     def test_the_child_writes_its_campaign_ledger_and_cannot_read_the_shared_ones(self) -> None:
+        # A sentinel in each shared directory: on Linux a denied directory is an empty mount, so only reading a
+        # file known to be there shows the deny.
         self.write_brief(None)
-        sentinel = Path(sandbox.shared_ledger_dirs()[-1]) / "other-campaign.json"
-        sentinel.write_text("{}\n", encoding="utf-8")
-        self.addCleanup(sentinel.unlink)
-        default = ledger.default_ledger_dir()
+        secret = f"other campaign {os.getpid()}"
+        sentinels = [path / f"pm-test-sentinel-{os.getpid()}.json" for path in sandbox.shared_ledger_dirs()]
+        for sentinel in sentinels:
+            sentinel.parent.mkdir(parents=True, exist_ok=True)
+            sentinel.write_text(secret, encoding="utf-8")
+            self.addCleanup(sentinel.unlink)
         probes = self.worktree_real / ".pm" / "ledger-probes.txt"
         script = "\n".join(
             [
                 "echo FAKE_HARNESS_READY",
-                f'ls "{default}" >/dev/null 2>&1; echo "default_rc=$?" >> "{probes}"',
-                f'cat "{sentinel}" >/dev/null 2>&1; echo "inherited_rc=$?" >> "{probes}"',
+                *(f'echo "read{n}=$(cat "{path}" 2>/dev/null)" >> "{probes}"' for n, path in enumerate(sentinels)),
                 f'touch "$PM_LEDGER_DIR/probe" 2>/dev/null; echo "own_rc=$?" >> "{probes}"',
                 f'echo "env=$PM_LEDGER_DIR" >> "{probes}"',
                 "exec cat -",
@@ -2560,10 +2578,10 @@ class TestSandboxedChild(SandboxLaunchTestCase):
         self.assertEqual(code, 0, out + err)
         self.assertTrue(self._wait_for(lambda: probes.is_file() and "env=" in probes.read_text(encoding="utf-8")))
         found = dict(line.split("=", 1) for line in probes.read_text(encoding="utf-8").splitlines())
-        self.assertNotEqual(found["default_rc"], "0", "the default ledger directory is denied")
-        self.assertNotEqual(found["inherited_rc"], "0", "the inherited PM_LEDGER_DIR is denied")
+        for n, sentinel in enumerate(sentinels):
+            self.assertNotEqual(found[f"read{n}"], secret, f"{sentinel} was readable inside")
         self.assertEqual(found["own_rc"], "0")
-        self.assertEqual(found["env"], str(self.ledger))
+        self.assertEqual(found["env"], os.path.realpath(self.ledger))
         self.assertTrue((self.ledger / "probe").is_file())
 
     def test_a_sandboxed_launch_confines_the_child_and_stop_child_tears_it_down(self) -> None:

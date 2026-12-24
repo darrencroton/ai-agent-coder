@@ -31,6 +31,8 @@ from . import git_ops
 _BUDGETS_ITEM = re.compile(r"^\s*[-*+]\s+Plan-node budgets:(.*)$", re.I | re.M)
 _ENTRY = re.compile(r"\s*([\w.-]+)\s+(\d+)\s*")
 _TARGET_WORD = re.compile(r"[\w.-]+")
+_REMOTE_HOSTS = re.compile(r"^##\s+Remote hosts\s*$(.*?)(?=^##\s|\Z)", re.M | re.S | re.I)
+_NONE_ONLY = re.compile(r"\s*(?:[-*+]\s+)?none\s*", re.I)
 _CAMPAIGN = "campaign"
 # A decision's id as `decisions.md` heads it (`dossier.add_decision`).
 _RAISE_ID = re.compile(r"D[1-9]\d*")
@@ -81,12 +83,14 @@ def check_owner_raise(dossier: Path, raise_id: str) -> None:
         )
 
 
-def launched_nodes(repo: Path, prefix: str) -> set[str]:
+def launched_nodes(repo: Path, prefix: str) -> tuple[set[str], bool]:
     """The node ids of `repo`'s branches `<prefix>/<node>` (`prefix` being `campaign/<id>`), local and every
-    remote's, so a node launched on another host and fetched here is counted once."""
-    pattern = re.compile(rf"refs/(?:heads|remotes/[^/]+)/{re.escape(prefix)}/([^/]+)")
+    remote's, so a node launched on another host and fetched here is counted once; and whether any came from
+    a remote. Only branches present in this clone are seen."""
+    pattern = re.compile(rf"refs/(heads|remotes/[^/]+)/{re.escape(prefix)}/([^/]+)")
     refs = git_ops.git(repo, "for-each-ref", "--format=%(refname)", f"refs/heads/{prefix}/", "refs/remotes/")
-    return {match.group(1) for ref in refs.splitlines() if (match := pattern.fullmatch(ref))}
+    matches = [match for ref in refs.splitlines() if (match := pattern.fullmatch(ref))]
+    return {match.group(2) for match in matches}, any(match.group(1) != "heads" for match in matches)
 
 
 def launch_budget(*, repo: Path, branch: str, brief_text: str, work: Path) -> LaunchBudget:
@@ -97,20 +101,30 @@ def launch_budget(*, repo: Path, branch: str, brief_text: str, work: Path) -> La
     Counted from `launched_nodes`, this launch included. A target's count is those nodes whose row in
     `work` (the dossier's `work.md`) names the target. A launched node with no row, or no Target, cannot
     be placed, so the target's count is then a lower bound and the line names those nodes; a refusal is
-    decided on that lower bound, so it never refuses a launch within the limit, and can miss an excess
-    the unplaced nodes hide. A launching node with no Target counts against the campaign only.
+    decided on that lower bound, so, as long as every branch under `campaign/<id>/` is a plan node's (the
+    integration branch is not there: `campaign-preflight`), it never refuses a launch within the limit, and
+    it can miss an excess the unplaced nodes hide. Only branches in this clone are counted, so on a
+    multi-host campaign (a remote node branch seen, or a brief with `## Remote hosts`) the campaign line says
+    the count is a lower bound unless every host's node branches were fetched first. A launching node with
+    no Target counts against the campaign only.
     """
     limits = brief_plan_budgets(brief_text)
     prefix, _, node = branch.rpartition("/") if branch.count("/") == 2 else ("", "", "")
     if limits is None or not prefix.startswith("campaign/"):
         return LaunchBudget()
-    launched = launched_nodes(repo, prefix) | {node}
+    launched, remote = launched_nodes(repo, prefix)
+    launched.add(node)
     exceeded: list[str] = []
     lines = [
         _line(
             f"the campaign: plan node {len(launched)}", limits.get(_CAMPAIGN), len(launched), "campaign-wide", exceeded
         )
     ]
+    if remote or _multi_host(brief_text):
+        lines[0] += (
+            " (counted from the node branches in this clone: a lower bound unless every host's node branches"
+            " were fetched before this launch)"
+        )
     try:
         rows = dossier_mod.node_rows(work)
     except PmError as exc:
@@ -129,6 +143,12 @@ def launch_budget(*, repo: Path, branch: str, brief_text: str, work: Path) -> La
             f"{', '.join(unplaced)}; a refusal is decided on this lower bound)"
         )
     return LaunchBudget([*lines, line], exceeded)
+
+
+def _multi_host(brief_text: str) -> bool:
+    """Whether the brief's `## Remote hosts` section names any host (it is present and not `none`)."""
+    section = _REMOTE_HOSTS.search(brief_text)
+    return section is not None and not _NONE_ONLY.fullmatch(section.group(1))
 
 
 def _line(what: str, limit: int | None, used: int, which: str, exceeded: list[str]) -> str:
