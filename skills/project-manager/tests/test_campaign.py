@@ -460,10 +460,27 @@ class TestLaunchChildPreconditions(CampaignTestCase):
         blank = self.repo.parent / "setup-blank.sh"
         blank.write_text("\n", encoding="utf-8")
         self.assert_refused(self.launch_argv(self.harness) + ["--setup", str(blank)], "setup script is blank")
+        nul = self.repo.parent / "setup-nul.sh"
+        nul.write_bytes(b"echo a\0b\n")
+        self.assert_refused(self.launch_argv(self.harness) + ["--setup", str(nul)], "setup script holds a NUL byte")
         self.assert_refused(
             self.launch_argv(self.harness) + ["--setup", str(self.repo.parent / "absent.sh")],
             "setup script could not be read",
         )
+
+    def test_a_setup_script_runs_when_the_launcher_started_with_stdout_and_stderr_closed(self) -> None:
+        # The script's temporary file would then take descriptor 1 or 2, which the log's redirection replaces.
+        code = (
+            "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from pm_lib import campaign; "
+            "campaign.run_setup_script(Path('setup.sh'), b'printf ran > .pm/ran\\n', Path(sys.argv[2]), "
+            "log=Path(sys.argv[3]), left_behind='')"
+        )
+        (self.repo / ".pm").mkdir(exist_ok=True)
+        log = self.repo.parent / "setup.log"
+        argv = ["sh", "-c", 'exec "$0" -c "$1" "$2" "$3" "$4" 1>&- 2>&-', sys.executable, code, str(_SCRIPTS_DIR)]
+        completed = subprocess.run([*argv, str(self.repo), str(log)], check=False)
+        self.assertEqual(completed.returncode, 0, log.read_text(encoding="utf-8") if log.exists() else "")
+        self.assertEqual((self.repo / ".pm" / "ran").read_text(encoding="utf-8"), "ran")
 
     def _commit_ignoring(self, *patterns: str) -> None:
         (self.repo / ".gitignore").write_text("".join(f"{p}\n" for p in patterns), encoding="utf-8")

@@ -225,6 +225,11 @@ class TestPreflight(PreflightTestCase):
         self.assertIn("stray.txt", out)
         self.assertIn("scaffolding noise", out, "the log tail survives the trial's removal")
         self.assertEqual(self._git("worktree", "list", "--porcelain").stdout.count("worktree "), 1)
+        # A script launch-child would refuse is refused here too, before any trial.
+        (self.dossier / "setup.sh").write_bytes(b"echo a\0b\n")
+        self.write_brief(setup_sha=hashlib.sha256(b"echo a\0b\n").hexdigest())
+        self._commit_dossier()
+        self.assertIn("setup.sh is a script launch-child takes", self.failures(self.preflight()[1]))
 
     def test_a_handoff_tracked_at_the_head_a_branch_off_the_base_and_a_missing_setup_section_fail(self) -> None:
         (self.repo / "HANDOFF.md").write_text("# h\n", encoding="utf-8")

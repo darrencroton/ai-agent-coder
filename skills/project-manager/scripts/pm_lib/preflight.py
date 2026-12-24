@@ -613,8 +613,8 @@ def campaign_preflight(
                 + pin_fix(setup_sha256, "a changed script is a question to the owner"),
             )
             integrity = False
-        elif not setup_bytes.decode("utf-8", errors="replace").strip():
-            fail("setup.sh is not blank", "launch-child refuses a blank script")
+        elif (problem := campaign.setup_script_problem(setup_bytes)) is not None:
+            fail("setup.sh is a script launch-child takes", f"it {problem}; launch-child refuses it")
         else:
             ok("setup.sh matches its pin")
             if not tree:

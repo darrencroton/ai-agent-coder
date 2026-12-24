@@ -42,6 +42,7 @@ cross-check on the child's own completion file, never as a fact.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -539,11 +540,11 @@ def _check_launch_preconditions(
         setup = setup.expanduser()
         try:
             setup_bytes = setup.read_bytes()
-            setup_text = setup_bytes.decode("utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+        except OSError as exc:
             raise PmError(f"setup script could not be read: {setup} ({exc})") from exc
-        if not setup_text.strip():
-            raise PmError(f"setup script is blank: {setup}")
+        problem = setup_script_problem(setup_bytes)
+        if problem is not None:
+            raise PmError(f"setup script {problem}: {setup}")
         setup_sha256 = hashlib.sha256(setup_bytes).hexdigest()
         setup = setup.resolve()
     # The launcher's dossier brief: when it pins a sandbox policy, the launch
@@ -935,6 +936,19 @@ def _run_worktree_setup(launch: _ChildLaunch) -> None:
     )
 
 
+def setup_script_problem(content: bytes) -> str | None:
+    """Why `content` cannot be a worktree setup script, or None: it must be UTF-8 text with no NUL byte and
+    not blank. `launch-child` and `campaign-preflight`'s trial both refuse by it, so a script passes the
+    trial exactly when a launch will take it."""
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return f"is not UTF-8 text ({exc})"
+    if "\0" in text:
+        return "holds a NUL byte"
+    return None if text.strip() else "is blank"
+
+
 def run_setup_script(script: Path, content: bytes, worktree: Path, *, log: Path, left_behind: str) -> None:
     """Run the setup script `script` inside `worktree` as `_run_worktree_setup` describes:
     output to `log`, own process group, no `sessions.SEAT_ENV_DROPPED`, killed on timeout
@@ -964,7 +978,12 @@ def run_setup_script(script: Path, content: bytes, worktree: Path, *, log: Path,
         copy.close()
         raise PmError(f"worktree setup log could not be opened at {log} ({exc}); {left_behind}") from exc
     with handle, copy:
-        descriptor = copy.fileno()
+        # At least 3, so the redirection of stdout and stderr cannot replace it when this process started with
+        # one of them closed and the temporary file took its number.
+        try:
+            descriptor = fcntl.fcntl(copy.fileno(), fcntl.F_DUPFD_CLOEXEC, 3)
+        except OSError as exc:
+            raise PmError(f"worktree setup {script} could not be prepared to run ({exc}); {left_behind}") from exc
         try:
             process = subprocess.Popen(
                 ["sh", "-c", f". /dev/fd/{descriptor}", str(script)],
@@ -977,6 +996,8 @@ def run_setup_script(script: Path, content: bytes, worktree: Path, *, log: Path,
             )
         except OSError as exc:
             raise PmError(f"worktree setup {script} could not run ({exc}); {left_behind}") from exc
+        finally:
+            os.close(descriptor)
         try:
             returncode = _wait_for_setup(process)
         except subprocess.TimeoutExpired:
