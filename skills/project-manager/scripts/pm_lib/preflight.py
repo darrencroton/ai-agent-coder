@@ -253,8 +253,8 @@ def _add_checkout(repo: Path, checkout: Path, branch: str, exclusions: list[str]
 def _sparse_command(checkout: Path, exclusions: list[str]) -> str:
     """The shell command that gives `checkout`, an absolute path, the sparse patterns
     `campaign.apply_exclusions` sets."""
-    patterns = ["/*", *(f"!/{path}" for path in exclusions)]
-    return shlex.join(["git", "-C", str(checkout), "sparse-checkout", "set", "--no-cone", "--", *patterns])
+    command = ["git", "-C", str(checkout), "sparse-checkout", "set", "--no-cone", "--"]
+    return shlex.join([*command, *campaign.sparse_patterns(exclusions)])
 
 
 def _not_excluded(checkout: Path, exclusions: list[str]) -> list[str]:
@@ -274,7 +274,7 @@ def _not_excluded(checkout: Path, exclusions: list[str]) -> list[str]:
     if not sparse or cone or not patterns.exists():
         return exclusions
     text = patterns.read_bytes().decode("utf-8", "surrogateescape")
-    lines = [line for line in text.split("\n") if line.strip() and not line.startswith("#")]
+    lines = [line for line in text.split("\n") if line and not line.startswith("#")]
     if lines[:1] != ["/*"] or not all(line.startswith("!") for line in lines[1:]):
         return exclusions
     negated = set(lines[1:])
@@ -296,7 +296,9 @@ def _excluded_path_problem(checkout: Path, exclusions: list[str]) -> str | None:
     try:
         open_paths = _not_excluded(top, exclusions)
     except OSError as exc:
-        problems.append(f"its sparse patterns could not be read: {exc}")
+        problems.append(
+            f"its sparse patterns could not be read to check that they exclude {', '.join(exclusions)}: {exc}"
+        )
     else:
         if open_paths:
             problems.append(
@@ -809,9 +811,7 @@ def campaign_preflight(
     else:
         ok(f"exclusions: {len(exclusions)} product path(s)" if exclusions else "exclusions: none")
         for path in exclusions:
-            # The sandbox deny is a glob at any depth, so a short or common
-            # name hides every same-named path inside the sandbox too.
-            note(f"exclusions: a sandboxed child denies /**/{path}, every path of that name at any depth")
+            note(f"exclusions: {sandbox.exclusion_note(path)}")
             if tree and git_ops.git_result(repo, "cat-file", "-e", f"{tree}:{path}")[0] != 0:
                 note(
                     f"exclusions: product path {path} is not in the integration head's tree; a typo, or a path"
@@ -906,6 +906,18 @@ def campaign_preflight(
             f" worktree under {parent_dir}; the {'site agent' if host else 'CM'} adds those entries only under the permission"
             " its launcher gives or has it ask for (references/sandbox.md Troubleshooting)"
         )
+
+    if sandbox_pinned and exclusions:
+        # No node is named yet: a placeholder stands for its worktree and its dossier directory.
+        worktrees = Path(os.path.realpath(parent_dir)) if parent_dir and parent_dir.is_absolute() else Path("/")
+        blinded = sandbox.blinded_reads(
+            exclusions, worktree=worktrees / "<node>", node_dir=dossier / "nodes" / "<node>", repo=repo
+        )
+        name = "brief's product exclusions leave a sandboxed child what it must read"
+        if blinded:
+            fail(name, f"{blinded}; launch-child refuses it")
+        else:
+            ok(name)
 
     results_dir: Path | None = None
     results_text = _pin_line(paths_text, results_label, 0)

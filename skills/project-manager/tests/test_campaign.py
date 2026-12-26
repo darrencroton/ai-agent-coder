@@ -1366,6 +1366,15 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
             self.launch_argv(self.harness) + ["--sandbox", str(self.policy)], str(self.policy), "allowAppleEvents"
         )
 
+    def test_an_exclusion_hiding_what_the_child_must_read_is_refused_naming_both(self) -> None:
+        self.write_brief(None, exclusions="- product: campaign")
+        with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):  # where the deny exists
+            self.assert_refused(
+                self.launch_argv(self.harness) + ["--sandbox", str(self.policy)],
+                f"`product: campaign` hides {self.worktree.resolve() / '.pm/campaign/launcher.md'}",
+                "name a more specific path",
+            )
+
     def test_an_empty_sandbox_value_is_refused_not_taken_for_no_flag(self) -> None:
         # No brief pins a policy here, so an empty value read as absent would launch unsandboxed.
         for value in ("", "  "):

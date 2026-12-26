@@ -582,6 +582,12 @@ def _check_launch_preconditions(
             f"the launcher's dossier brief {brief} has no ## Exclusions section, or an empty one; every seat's prompt "
             "carries it, so a brief that excludes nothing says `- none`"
         )
+    if sandbox is not None:
+        blinded = sandbox_mod.blinded_reads(
+            exclusions, worktree=worktree, node_dir=prompt_file.expanduser().resolve().parent, repo=repo
+        )
+        if blinded:
+            raise PmError(f"{blinded} (in {brief})")
     node_dir, dossier_commit = _committed_node_dir(prompt_file)
     if setup_pin is not None:
         if setup is None:
@@ -874,12 +880,18 @@ def _create_node_worktree(launch: _ChildLaunch) -> Path:
     return launcher
 
 
+def sparse_patterns(exclusions: Sequence[str]) -> list[str]:
+    """The non-cone sparse patterns that remove a brief's product `exclusions`: `/*`, then one `!/<path>`
+    each. `apply_exclusions` sets them and `campaign-preflight` judges and prints them."""
+    return ["/*", *(f"!/{path}" for path in exclusions)]
+
+
 def apply_exclusions(worktree: Path, exclusions: Sequence[str], *, left_behind: str) -> None:
     """Remove a brief's product `exclusions` from `worktree`, when there are
-    any, by a non-cone sparse checkout (`/*` and one `!/<path>` per
-    exclusion), then require the worktree clean, as setup is; a failure
-    raises `PmError` ending in `left_behind`. `campaign-preflight`'s setup
-    trial runs the same code, so what it checks is what a launch will do.
+    any, by a non-cone sparse checkout (`sparse_patterns`), then require the
+    worktree clean, as setup is; a failure raises `PmError` ending in
+    `left_behind`. `campaign-preflight`'s setup trial runs the same code, so
+    what it checks is what a launch will do.
 
     A path the checkout skips is absent from disk, never shown as deleted by
     `git status` or `git diff` (the index marks it skip-worktree), and left
@@ -890,7 +902,7 @@ def apply_exclusions(worktree: Path, exclusions: Sequence[str], *, left_behind: 
     which outlasts the campaign."""
     if not exclusions:
         return
-    patterns = ["/*", *(f"!/{path}" for path in exclusions)]
+    patterns = sparse_patterns(exclusions)
     try:
         git_ops.git(worktree, "sparse-checkout", "set", "--no-cone", "--", *patterns)
         dirty = git_ops.meaningful_status_lines(git_ops.git_status_text(worktree))

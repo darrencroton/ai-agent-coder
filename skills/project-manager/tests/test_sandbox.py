@@ -656,6 +656,31 @@ class TestDerivePolicyOnLinux(DerivationTestCase):
         self.assertTrue((logs / "node").is_dir())
 
 
+class TestHiddenReads(unittest.TestCase):
+    """Which product exclusions the any-depth deny would hide a child's own reads by."""
+
+    ROOT = Path("/work/nodes/wt")
+
+    def test_an_exclusion_hides_a_path_only_by_a_run_ending_below_its_granted_root(self) -> None:
+        reads = [(self.ROOT, self.ROOT / ".pm/campaign/launcher.md"), (self.ROOT, self.ROOT / ".pm/runs")]
+        launcher, runs = (path for _root, path in reads)
+        cases = {
+            "a directory between": ("campaign", launcher),
+            "the path itself": ("runs", runs),
+            "case aside": ("Campaign", launcher),
+            "a run starting above the root": ("wt/.pm", launcher),
+            "the root itself": ("wt", None),
+            "a directory above the root": ("work", None),
+            "a name also below a matched root": ("nodes", None),
+            "part of a name": ("camp", None),
+            "components out of order": ("campaign/.pm", None),
+        }
+        for label, (exclusion, path) in cases.items():
+            with self.subTest(label):
+                expected = {} if path is None else {exclusion: path}
+                self.assertEqual(sandbox.hidden_reads([exclusion], reads), expected)
+
+
 class TestBriefProductExclusions(unittest.TestCase):
     """`sandbox.brief_product_exclusions`, which launch-child and preflight share."""
 
@@ -1642,6 +1667,7 @@ class TestRunShell(unittest.TestCase):
         self.assertIn("did not return within 0.5 s", str(ctx.exception))
 
 
+@unittest.skipUnless(_HAS_TMUX, "tmux is required")
 class TestStartSessionViaServer(unittest.TestCase):
     def test_issues_start_sessions_exact_new_session_through_run_shell(self) -> None:
         env = {"PM_SLICE_ID": "Slice 1", "PM_X": "a 'b' #c"}
@@ -1687,7 +1713,6 @@ class TestStartSessionViaServer(unittest.TestCase):
                 sessions.start_session_via_server("s", "pm-r-s01a0", Path("/r"), "true", {})
         self.assertIn("error connecting", str(ctx.exception))
 
-    @unittest.skipUnless(_HAS_TMUX, "tmux is required")
     def test_a_socket_with_no_server_raises_and_leaves_no_server(self) -> None:
         socket = register_sandbox_socket(f"{TEST_TMUX_SOCKET}-sb-via-none")
         self.addCleanup(sessions.kill_server, socket)

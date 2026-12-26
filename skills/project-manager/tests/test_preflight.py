@@ -626,6 +626,22 @@ class TestPreflightSandbox(PreflightTestCase):
             self.assertIn(f"todo  {name}\n", self.run_preflight("--owner")[1])
         self.assertFalse(absent.exists())
 
+    def test_an_exclusion_hiding_the_toolkit_from_a_sandboxed_child_fails_where_the_deny_exists(self) -> None:
+        brief = self.dossier / "brief.md"
+        text = brief.read_text(encoding="utf-8")
+        self.assertIn("## Exclusions\n- none\n", text)
+        brief.write_text(text.replace("## Exclusions\n- none\n", "## Exclusions\n- product: scripts\n"), "utf-8")
+        self.pin_sandbox(policy=self.policy)
+        name = "brief's product exclusions leave a sandboxed child what it must read"
+        out = self.run_preflight()[1]
+        self.assert_failed_with_instruction(out, name, "name a more specific path")
+        hidden = sandbox.toolkit_root() / "skills/project-manager/scripts/pm.py"
+        self.assertIn(f"`product: scripts` hides {hidden}", out)
+        with mock.patch.object(sandbox, "_linux", return_value=True):
+            out = self.run_preflight()[1]
+        self.assertIn(f"ok    {name}\n", out)
+        self.assertIn("the sandbox on Linux adds no deny for product path scripts", out)
+
     def test_a_pinned_policy_missing_from_the_dossier_fails(self) -> None:
         self.pin_sandbox(sha="0" * 64)
         code, out = self.run_preflight()
@@ -1164,12 +1180,14 @@ class TestCheckoutExclusions(OwnerSetupCase):
         subprocess.run(sparse, shell=True, check=True)
         self.passes()
 
-    def test_patterns_are_judged_by_what_they_do_even_for_paths_the_head_lacks(self) -> None:
+    def test_patterns_are_judged_by_their_form_even_for_paths_the_head_lacks(self) -> None:
         self.assertEqual(self.owner("--commit")[0], 0)
         cases = {
             "a path not in the head": (["/*", "!/secret"], "notes"),
             "a later re-include": (["/*", "!/secret", "!/notes", "secret/x.txt"], "secret, notes"),
             "a re-include beneath one": (["/*", "!/secret", "!/notes", "/notes/sub/"], "secret, notes"),
+            # Git reads a line of one tab as a pattern that brings a path back.
+            "a tab-only line": (["/*", "!/secret", "!/notes", "\t"], "secret, notes"),
         }
         for label, (patterns, named) in cases.items():
             with self.subTest(label):
@@ -1204,7 +1222,7 @@ class TestCheckoutExclusions(OwnerSetupCase):
             patterns.chmod(0)
             self.addCleanup(patterns.chmod, 0o644)
             out = self.preflight("--worktree", str(self.checkout))[1]
-            self.assertIn("its sparse patterns could not be read", out)
+            self.assertIn("its sparse patterns could not be read to check that they exclude secret, notes:", out)
             self.assertIn("on disk: secret;", out)
 
     def test_a_brief_that_excludes_nothing_gets_a_full_checkout(self) -> None:
