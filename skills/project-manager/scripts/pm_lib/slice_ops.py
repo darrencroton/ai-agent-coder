@@ -597,8 +597,8 @@ def _read_campaign_exclusions(repo: Path) -> dict[str, str] | None:
 def frozen_exclusions(state: dict[str, Any]) -> str | None:
     """The Exclusions text `init` froze, which both prompts render, or None for a run with none.
 
-    An absent or null block (a run outside a campaign, or one from before the
-    key existed) is none; any other malformed one is a PmError, never read as
+    An absent or null block (`init` found no `.pm/campaign/exclusions.md`, or
+    the run is from before the key existed) is none; any other malformed one is a PmError, never read as
     "nothing is excluded".
     """
     block = state.get("exclusions")
@@ -1902,8 +1902,11 @@ def _reviews_consulted_text(
             if is_review_fresh(review, head, grant_count)
             else " [SUPERSEDED - stale for current HEAD or a later surface grant]"
         )
+        # Absent from a review recorded before the key existed.
+        verdict = f" (stated verdict: {review['verdict']})" if review.get("verdict") else ""
         lines.append(
-            f"- {review.get('skill')}/{review.get('tool')} @ {review.get('head')} -> {review.get('artifact')}{stale}"
+            f"- {review.get('skill')}/{review.get('tool')} @ {review.get('head')} -> "
+            f"{review.get('artifact')}{verdict}{stale}"
         )
     return "\n".join(lines)
 

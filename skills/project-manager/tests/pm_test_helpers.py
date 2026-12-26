@@ -957,7 +957,11 @@ class TmuxRunTestCase(PmTestCase):
         ]
         if extra:
             argv += extra
-        return self.run_cli_in_repo(argv)
+        code, out, err = self.run_cli_in_repo(argv)
+        # A test expecting a refusal that comes before the tmux check still runs.
+        if shutil.which("tmux") is None and "tmux is required to run PM" in err:
+            self.skipTest("tmux is required by init")
+        return code, out, err
 
 
 class SandboxedRunTestCase(TmuxRunTestCase):

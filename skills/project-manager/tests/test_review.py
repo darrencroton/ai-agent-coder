@@ -73,10 +73,10 @@ def _write_fake_reviewer(path: Path, body: str, *, verdict: bool = True) -> Path
 
 
 class TestReportVerdict(unittest.TestCase):
-    """What counts as a report that states a verdict (`review.report_verdict`), a presence check only.
+    """What counts as a report that states a verdict (`review.report_verdict`).
 
-    A false rejection costs more than a false acceptance, so a doubtful case is accepted and the
-    residuals are pinned here as accepted.
+    Only presence decides anything; the value is stored and shown. A false rejection costs more than a
+    false acceptance, so a doubtful case is accepted and the residuals are pinned here as accepted.
     """
 
     def test_the_shapes_the_two_skills_ask_for_and_reviewers_write(self) -> None:
@@ -785,6 +785,7 @@ class TestReviewEndToEnd(ReviewCommandTestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("Slice 1", out)
         self.assertIn("review id: review-1  model: None  effort: None  tag: hot\n", out)
+        self.assertIn("\nverdict: PASS\n", out)
 
         reloaded = state_mod.load_state(run_dir, token)
         entry = reloaded["slices"][0]
@@ -803,6 +804,13 @@ class TestReviewEndToEnd(ReviewCommandTestCase):
         head = self._git("rev-parse", "HEAD").stdout.strip()
         self.assertEqual(review_record["head"], head)
         self.assertEqual(review_record["before_head"], before_head)
+        self.assertEqual(review_record["verdict"], "PASS")
+
+        # The assessment's line quotes it; a review recorded before the key existed gets none.
+        older = {key: value for key, value in review_record.items() if key != "verdict"}
+        consulted = slice_ops._reviews_consulted_text([review_record, older], head, "standard", 0).splitlines()
+        self.assertTrue(consulted[0].endswith(" (stated verdict: PASS)"), consulted[0])
+        self.assertTrue(consulted[1].endswith(review_record["artifact"]), consulted[1])
 
         artifact_path = Path(review_record["artifact"])
         self.assertTrue(artifact_path.is_file())

@@ -260,6 +260,7 @@ class TestInitFailures(SliceOpsTestCase):
         self.assertIn("dirty", err)
         self.assertFalse((self.repo / ".pm").exists())
 
+    @unittest.skipUnless(_HAS_TMUX, "tmux is checked before the harness")
     def test_unknown_harness_without_override_exits_two(self) -> None:
         plan_path = self.write_plan(self._plan_path())
         code, _out, err = self.run_cli_in_repo(
@@ -361,9 +362,9 @@ class TestCampaignExclusions(SliceOpsTestCase):
             self.exclusions.write_bytes(data)
 
     def _init_run(self) -> tuple[Path, str]:
-        code, out, err = self._init(self.plan_path, self.harness)
+        code, self.init_out, err = self._init(self.plan_path, self.harness)
         self.assertEqual(code, 0, err)
-        run_id, token = parse_init_output(out)
+        run_id, token = parse_init_output(self.init_out)
         return state_mod.resolve_run_dir(self.repo, run_id), token
 
     def _developer_prompt(self, run_dir: Path, token: str) -> str:
@@ -378,6 +379,8 @@ class TestCampaignExclusions(SliceOpsTestCase):
     def test_a_childs_prompt_carries_the_text_frozen_at_init_not_a_later_edit(self) -> None:
         self._launched_by_a_campaign(HOSTILE_EXCLUSIONS)
         run_dir, token = self._init_run()
+        digest = hashlib.sha256(HOSTILE_EXCLUSIONS.encode("utf-8")).hexdigest()
+        self.assertIn(f"\nexclusions: frozen from .pm/campaign/exclusions.md, SHA-256 {digest}\n", self.init_out)
         self.exclusions.write_text("- changed after init", encoding="utf-8")
         prompt = self._developer_prompt(run_dir, token)
         self.assertIn(f"binds you in the same way:\n{HOSTILE_EXCLUSIONS}\n\nWorkflow:", prompt)
@@ -404,6 +407,7 @@ class TestCampaignExclusions(SliceOpsTestCase):
 
     def test_a_run_outside_a_campaign_and_one_from_before_the_key_render_none(self) -> None:
         run_dir, token = self._init_run()
+        self.assertNotIn("exclusions:", self.init_out)
         state = state_mod.load_state(run_dir, token)
         self.assertIsNone(state["exclusions"])
         self.assertIn("binds you in the same way:\nnone\n\nWorkflow:", self._developer_prompt(run_dir, token))

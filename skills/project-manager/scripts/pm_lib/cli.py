@@ -479,7 +479,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="FILE",
-        help="a UTF-8 file to put whole in the delegate's context; repeatable",
+        help="a UTF-8 file to put whole in the delegate's context; repeatable. The context travels in the harness's "
+        "command line, so a very large file fails at launch (about 1 MB in all on macOS, 128 KB on Linux)",
     )
     task_node_parser.add_argument(
         "--file",
@@ -761,6 +762,9 @@ def _run_init(args: argparse.Namespace) -> int:
             f"  {entry['id']:<10} {plan_slice.title:<40} risk={entry['risk']:<9} status={entry['status'] or 'pending'}"
         )
     _print_protected_line(policy, report)
+    exclusions = result.state.get("exclusions")
+    if exclusions:
+        print(f"exclusions: frozen from .pm/campaign/exclusions.md, SHA-256 {exclusions['sha256']}")
     sandbox_block = result.state.get("sandbox")
     if sandbox_block:
         print(f"sandbox: control dir {sandbox_block['control_dir']}")
@@ -1280,6 +1284,7 @@ def _run_review(args: argparse.Namespace) -> int:
     print(f"changed files: {len(outcome.changed_files)}")
     print(f"report: {outcome.artifact_path}")
     print(f"sha256: {outcome.sha256}")
+    print(f"verdict: {outcome.verdict}")
     return 0
 
 

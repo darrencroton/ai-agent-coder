@@ -241,9 +241,9 @@ def create_run(
 
     `slices` is the pre-built slice-entry list; the caller derives each
     entry's status (None for pending, "attested" for operator-attested prior
-    completion) and risk fields from the parsed plan. `exclusions` is a
-    campaign child's frozen Exclusions (`text` and its `sha256`), None for a
-    run outside a campaign.
+    completion) and risk fields from the parsed plan. `exclusions` is the
+    frozen Exclusions (`text` and its `sha256`), None when `init` found no
+    `.pm/campaign/exclusions.md`.
     """
     root = state_root(repo)
     if run_id is None:

@@ -9,8 +9,9 @@ PM commissions every independent review itself, after implementation, against a 
 > literal `none`; `{pm_surface_grants}` is a bulleted list of PM's recorded
 > surface grants for this slice or the literal `none`; `{validation_plan}`
 > is the slice's Validation Plan section (the literal `none` if the plan has
-> none), `{exclusions}` is the text `init` froze from the campaign's brief (the
-> literal `none` outside a campaign) and `{validation_record}` is the Developer's `validation.md`,
+> none), `{exclusions}` is the text `init` froze from the worktree's
+> `.pm/campaign/exclusions.md` (the literal `none` when `init` found no such
+> file) and `{validation_record}` is the Developer's `validation.md`,
 > truncated if very long, or the literal `none` when absent; all wording
 > stays in this file, including the authorization statement, so no
 > reviewer-facing prose lives in `prompts.py`.
