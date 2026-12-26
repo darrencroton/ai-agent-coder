@@ -251,63 +251,58 @@ def _add_checkout(repo: Path, checkout: Path, branch: str, exclusions: list[str]
 
 
 def _sparse_command(checkout: Path, exclusions: list[str]) -> str:
-    """The shell command that gives `checkout` the sparse patterns `campaign.apply_exclusions` sets."""
+    """The shell command that gives `checkout`, an absolute path, the sparse patterns
+    `campaign.apply_exclusions` sets."""
     patterns = ["/*", *(f"!/{path}" for path in exclusions)]
-    return shlex.join(["git", "-C", str(checkout.absolute()), "sparse-checkout", "set", "--no-cone", "--", *patterns])
+    return shlex.join(["git", "-C", str(checkout), "sparse-checkout", "set", "--no-cone", "--", *patterns])
 
 
 def _not_excluded(checkout: Path, exclusions: list[str]) -> list[str]:
-    """The `exclusions` that `checkout`'s sparse patterns, as git applies them, do not keep out; all of them
-    when it is not sparse. Probed are each path, a file beneath it and every file the checkout's index holds
-    there, so a path the current head lacks is judged too (a later pattern that re-includes only files of
-    some other name, none in the index, goes unseen). The patterns are applied in a throwaway repository:
-    the checkout is only read."""
+    """The `exclusions` that `checkout`'s sparse patterns do not exclude in the form preflight sets: a
+    non-cone sparse checkout whose first pattern is `/*`, whose every other pattern is a `!` one, and one of
+    them `!/<path>` or `!/<a directory above it>`. Any other pattern set, whatever git would make of it,
+    fails. The patterns file is compared as text, and nothing is written."""
 
     def read(*args: str) -> str:
         return git_ops.git_result(checkout, *args)[1].strip()
 
+    sparse, cone = (
+        read("config", "--type=bool", "--get", key) == "true"
+        for key in ("core.sparseCheckout", "core.sparseCheckoutCone")
+    )
     patterns = Path(read("rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"))
-    if read("config", "--type=bool", "--get", "core.sparseCheckout") != "true" or not patterns.is_file():
+    if not sparse or cone or not patterns.exists():
         return exclusions
-    listing = git_ops.git_bytes(checkout, "--literal-pathspecs", "ls-files", "-z", "--", *exclusions)
-    if listing is None:
-        raise PmError(f"git ls-files failed in {checkout}")
-    held = {name for name in listing.decode("utf-8", "surrogateescape").split("\0") if name}
-    names = held | set(exclusions)
-    parents = {str(parent) for name in names for parent in PurePosixPath(name).parents}
-    included: list[str] = []
-    # Two rounds, since one index cannot hold both a file `p` and a file beneath it.
-    for probes in (sorted(names - parents), [f"{path}/.pm-preflight-probe" for path in exclusions]):
-        with tempfile.TemporaryDirectory(prefix="pm-preflight-") as temp:
-            scratch = Path(temp)
-            git_ops.git(scratch, "init", "-q")
-            (scratch / ".git" / "info").mkdir(exist_ok=True)
-            shutil.copyfile(patterns, scratch / ".git" / "info" / "sparse-checkout")
-            cone = read("config", "--type=bool", "--get", "core.sparseCheckoutCone") or "false"
-            git_ops.git(scratch, "config", "core.sparseCheckout", "true")
-            git_ops.git(scratch, "config", "core.sparseCheckoutCone", cone)
-            blob = git_ops.git(scratch, "hash-object", "-w", os.devnull)
-            entries = [arg for probe in probes for arg in ("--cacheinfo", f"100644,{blob},{probe}")]
-            git_ops.git(scratch, "update-index", "--add", *entries)
-            git_ops.git(scratch, "sparse-checkout", "reapply")
-            tagged = git_ops.git(scratch, "ls-files", "-t", "-z").split("\0")
-            included += [line[2:] for line in tagged if line.startswith("H ")]
-    return [path for path in exclusions if any(n == path or n.startswith(f"{path}/") for n in included)]
+    text = patterns.read_bytes().decode("utf-8", "surrogateescape")
+    lines = [line for line in text.split("\n") if line.strip() and not line.startswith("#")]
+    if lines[:1] != ["/*"] or not all(line.startswith("!") for line in lines[1:]):
+        return exclusions
+    negated = set(lines[1:])
+    return [
+        path
+        for path in exclusions
+        # The last of a relative path's parents is `.`, which is no pattern of this form.
+        if negated.isdisjoint(f"!/{name}" for name in [path, *list(PurePosixPath(path).parents)[:-1]])
+    ]
 
 
 def _excluded_path_problem(checkout: Path, exclusions: list[str]) -> str | None:
-    """What is wrong with an existing integration checkout's exclusion of the brief's product paths, and what
-    to do; None when each is off disk and kept out by the sparse patterns. Changes nothing."""
-    present = [path for path in exclusions if os.path.lexists(checkout / path)]
-    try:
-        open_paths = _not_excluded(checkout, exclusions)
-    except (PmError, OSError) as exc:
-        return f"its sparse patterns could not be read: {exc}"
+    """What is wrong with how the existing checkout holding `checkout` excludes the brief's product paths,
+    and what to do; None when each is off disk at its top level and excluded by its sparse patterns. Changes
+    nothing."""
+    top = Path(git_ops.git_result(checkout, "rev-parse", "--show-toplevel")[1].removesuffix("\n"))
+    present = [path for path in exclusions if os.path.lexists(top / path)]
     problems: list[str] = []
-    if open_paths:
-        problems.append(
-            f"the sparse patterns do not exclude {', '.join(open_paths)}: run `{_sparse_command(checkout, exclusions)}`"
-        )
+    try:
+        open_paths = _not_excluded(top, exclusions)
+    except OSError as exc:
+        problems.append(f"its sparse patterns could not be read: {exc}")
+    else:
+        if open_paths:
+            problems.append(
+                f"the sparse patterns are not of the form preflight sets to exclude {', '.join(open_paths)}: run "
+                f"`{_sparse_command(top, exclusions)}`, which drops any other patterns the checkout had"
+            )
     if present:
         problems.append(
             f"on disk: {', '.join(present)}; a copy left there is the owner's to remove (preflight changes no "
@@ -606,6 +601,8 @@ def campaign_preflight(
                 )
             )
         elif not wt.is_dir():
+            # As above: the two commands must name the same directory wherever they are run.
+            wt = wt.absolute()
             add = shlex.join(["git", "-C", str(repo), "worktree", "add"]) + " "
             add += (
                 shlex.join([str(wt), integration_branch])

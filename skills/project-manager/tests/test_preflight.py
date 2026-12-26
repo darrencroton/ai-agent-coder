@@ -1099,6 +1099,7 @@ class TestCheckoutExclusions(OwnerSetupCase):
         super().setUp()
         self.checkout = self.repo.parent / "integration checkout"  # a space the printed command must quote
         self.commit_file("secret/x.txt")
+        self.commit_file("pub/a.txt")
         self._git("branch", "-f", "integration/t", "HEAD")
         self.exclude(*self.PATHS)
 
@@ -1150,11 +1151,13 @@ class TestCheckoutExclusions(OwnerSetupCase):
         self.passes()
 
     def test_a_checkout_that_is_not_sparse_fails_and_the_printed_commands_fix_it(self) -> None:
-        code, out, err = self.preflight("--worktree", str(self.checkout))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.checkout.parent)  # a relative --worktree: the printed commands must still agree
+        code, out, err = self.preflight("--worktree", self.checkout.name)
         add, sparse = re.search(r"-> (git -C .*worktree add .*), then `(.*)`", out).groups()
         subprocess.run(add, shell=True, check=True)
         for out in self.readings():
-            self.assertIn("do not exclude secret, notes", out)
+            self.assertIn("to exclude secret, notes: run", out)
             self.assertIn("on disk: secret;", out)
             self.assertIn(f"run `{sparse}`", out)
         self.assertTrue((self.checkout / "secret" / "x.txt").exists(), "preflight changes no existing checkout")
@@ -1165,13 +1168,18 @@ class TestCheckoutExclusions(OwnerSetupCase):
         self.assertEqual(self.owner("--commit")[0], 0)
         cases = {
             "a path not in the head": (["/*", "!/secret"], "notes"),
-            "a later re-include": (["/*", "!/secret", "!/notes", "secret/x.txt"], "secret"),
+            "a later re-include": (["/*", "!/secret", "!/notes", "secret/x.txt"], "secret, notes"),
+            "a re-include beneath one": (["/*", "!/secret", "!/notes", "/notes/sub/"], "secret, notes"),
         }
-        for label, (patterns, path) in cases.items():
+        for label, (patterns, named) in cases.items():
             with self.subTest(label):
                 self.checkout_git("sparse-checkout", "set", "--no-cone", "--", *patterns)
                 for out in self.readings():
-                    self.assertIn(f"do not exclude {path}: run", out)
+                    self.assertIn(f"to exclude {named}: run", out)
+        self.checkout_git("sparse-checkout", "set", "--cone", "pub")
+        command = re.search(r"run `(.*?)`", self.readings()[0]).group(1)
+        subprocess.run(command, shell=True, check=True)
+        self.passes()
         # A wider pattern excludes the path without naming it.
         self.commit_file("docs/dev/a.md")
         self.exclude("docs/dev")
@@ -1187,6 +1195,41 @@ class TestCheckoutExclusions(OwnerSetupCase):
             self.assertIn("on disk: secret;", out)
             self.assertNotIn("sparse-checkout set", out)
         self.assertTrue((self.checkout / "secret" / "x.txt").exists())
+        # A subdirectory given as the checkout still finds the path at its top level.
+        self.assertIn("on disk: secret;", self.preflight("--worktree", str(self.checkout / "pub"))[1])
+        if os.geteuid() != 0:  # root reads a file whatever its mode
+            patterns = Path(
+                self.checkout_git("rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout")
+            )
+            patterns.chmod(0)
+            self.addCleanup(patterns.chmod, 0o644)
+            out = self.preflight("--worktree", str(self.checkout))[1]
+            self.assertIn("its sparse patterns could not be read", out)
+            self.assertIn("on disk: secret;", out)
+
+    def test_a_brief_that_excludes_nothing_gets_a_full_checkout(self) -> None:
+        self.write_brief()
+        self._commit_dossier()
+        code, out, err = self.owner("--commit")
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue((self.checkout / "secret" / "x.txt").is_file())
+        sparse = subprocess.run(["git", "-C", str(self.checkout), "config", "--get", "core.sparseCheckout"])
+        self.assertEqual(sparse.returncode, 1, "not set at all")
+
+    def test_a_failed_sparse_step_names_what_is_left_and_how_to_remove_it(self) -> None:
+        apply = preflight.campaign.apply_exclusions
+
+        def dirtied(worktree: Path, exclusions: list[str], *, left_behind: str) -> None:
+            if worktree == self.checkout:  # not the setup trial's
+                (worktree / "stray").write_text("x\n", encoding="utf-8")
+            apply(worktree, exclusions, left_behind=left_behind)
+
+        with mock.patch.object(preflight.campaign, "apply_exclusions", side_effect=dirtied):
+            code, out, err = self.owner("--commit")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(f"the checkout {self.checkout} is left behind", out)
+        subprocess.run(re.search(r"remove it with `(.*?)`", out).group(1), shell=True, check=True)
+        self.assertFalse(self.checkout.exists())
 
     def test_inside_an_outer_sandbox_without_worktree_config_there_is_one_message(self) -> None:
         self._git("worktree", "add", "-q", str(self.checkout), "integration/t")
