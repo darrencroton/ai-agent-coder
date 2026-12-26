@@ -259,7 +259,8 @@ class TestPreflight(PreflightTestCase):
             extra="\n## Exclusions\n- product: `campaign-policy.json`\n- product: docs/dev/\n- ~/Obsidian\n"
         )
         self._commit_dossier()
-        code, out, err = self.preflight()
+        with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):  # where the deny exists
+            code, out, err = self.preflight()
         self.assertEqual(code, 0, out + err)
         self.assertIn("ok    exclusions: 2 product path(s)\n", out)
         notes = [line for line in out.splitlines() if line.startswith("note  exclusions:")]
