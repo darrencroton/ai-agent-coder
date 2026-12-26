@@ -455,19 +455,22 @@ def run_delegate(
             failure = _step_failure("launch", launched)
             if not interruption.received and launched.returncode >= 0:
                 raise PmError(f"{where}: {failure}")
-            # The interruption reached the launch step itself: stop whatever it got as far as starting.
+            # A signal ended the launch step itself: stop whatever it got as far as starting.
             cancel = step("cancel", *selected, check=False)
             outcome = "" if cancel.returncode == 0 else f"; {_step_failure('cancel', cancel)}"
-            raise PmError(f"{where}: the command was interrupted during the launch: {failure}{outcome}")
+            what = "the command was interrupted during the launch" if interruption.received else "the launch was killed"
+            raise PmError(f"{where}: {what}: {failure}{outcome}")
         try:
             record_status()
             waited = step("wait", *selected, "--timeout", f"{timeout:g}", check=False, started=interruption.watch)
             interrupted = interruption.received
             status = record_status()
-        except (PmError, OSError):
+        except (PmError, OSError) as exc:
             # Whether it still runs is unknown, and nothing after this would stop it.
-            step("cancel", *selected, check=False)
-            raise
+            cancel = step("cancel", *selected, check=False)
+            if cancel.returncode == 0:
+                raise
+            raise PmError(f"{exc}; {_step_failure('cancel', cancel)}, so the delegate may still be running") from exc
         if interrupted:
             cause = "interruption"
         elif status.get("state") == "stalled":

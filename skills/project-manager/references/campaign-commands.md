@@ -40,7 +40,7 @@ The child's environment carries `PM_TMUX_SOCKET` (so the Developers it launches 
 
 ### What it refuses before creating the branch or worktree
 
-The Exclusions, setup-pin and budget refusals come before anything is created. The command then makes the campaign's ledger directory, empty, when it is absent (and on Linux, for a sandboxed launch, the shared ledger directories), so a later refusal in this list can leave those behind.
+The Exclusions, setup-pin and budget refusals come first. The command then makes the campaign's ledger directory, empty, when it is absent (and on Linux, for a sandboxed launch, the shared ledger directories), so a later refusal in this list can leave those behind.
 
 - An unresolvable repository or base.
 - A base commit that tracks HANDOFF.md (a child PM's handoff must be untracked).

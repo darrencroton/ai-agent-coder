@@ -353,12 +353,15 @@ class RunTaskNodeTests(TaskNodeFixture):
             self.run_node()
 
     def test_a_status_that_cannot_be_recorded_still_cancels_the_delegate(self) -> None:
-        self.configure(report="")
-        with mock.patch.object(plan_review, "_status", side_effect=PmError("no readable entry")):
-            with self.assertRaisesRegex(PmError, "no readable entry"):
-                self.run_node()
+        for cancel_code, message in ((0, "no readable entry$"), (1, "no readable entry; .*may still be running$")):
+            with self.subTest(cancel_code=cancel_code):
+                self.log.unlink(missing_ok=True)
+                self.configure(report="", cancel_code=cancel_code)
+                with mock.patch.object(plan_review, "_status", side_effect=PmError("no readable entry")):
+                    with self.assertRaisesRegex(PmError, message):
+                        self.run_node(record=self.dossier / "tasks" / f"cancel-{cancel_code}")
 
-        self.assertEqual(self.step_names(), ["init", "launch", "cancel"])
+                self.assertEqual(self.step_names(), ["init", "launch", "cancel"])
 
     def test_a_usage_limit_is_named(self) -> None:
         self.configure(report="Limit reached.\n", wait_code=1, state="failed", failure_class="limit")
