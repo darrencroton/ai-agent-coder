@@ -33,6 +33,7 @@ from . import sandbox
 from . import sessions
 from . import slice_ops
 from . import state as state_mod
+from . import task_node
 
 # Mutating commands accept --token, falling back to PM_RUN_TOKEN in the
 # controller's environment — never the Developer's.
@@ -62,10 +63,10 @@ def _positive_seconds(value: str) -> float:
 
 
 def _seat_value(value: str) -> tuple[str, str, str | None]:
-    """argparse `type=` for `review --fallback` and `review-plan --seat`: one
-    quoted value naming a tool, a model and optionally an effort. One value
-    rather than three flags, so a seat is named the way a launcher line
-    writes it."""
+    """argparse `type=` for `review --fallback` and the `--seat` of
+    `review-plan` and `task-node`: one quoted value naming a tool, a model
+    and optionally an effort. One value rather than three flags, so a seat
+    is named the way a launcher line writes it."""
     try:
         tokens = shlex.split(value)
     except ValueError:
@@ -448,6 +449,62 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_seconds,
         default=plan_review.DEFAULT_TIMEOUT_SECONDS,
         help=f"cancel the reviewer and fail after N seconds (default {plan_review.DEFAULT_TIMEOUT_SECONDS:g}); "
+        "a hang backstop, not a cadence",
+    )
+
+    task_node_parser = subparsers.add_parser(
+        "task-node",
+        help="Run one read-only task node of a campaign through the orchestrator, recorded in a new directory "
+        "of the dossier; prints the report's path and judges nothing",
+    )
+    task_node_parser.add_argument(
+        "--record",
+        required=True,
+        metavar="DIR",
+        help="a new or empty directory inside the dossier for this task node's record",
+    )
+    task_node_parser.add_argument("--repo", required=True, metavar="PATH", help="the delegate's repository")
+    task_node_parser.add_argument(
+        "--seat",
+        required=True,
+        type=_seat_value,
+        metavar='"TOOL MODEL [EFFORT]"',
+        help='the delegate seat as one quoted value, e.g. --seat "codex gpt-6.1-sol high"',
+    )
+    task_node_parser.add_argument(
+        "--task", required=True, metavar="FILE", help="a UTF-8 file holding the task, sent as written"
+    )
+    task_node_parser.add_argument(
+        "--inline",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="a UTF-8 file to put whole in the delegate's context; repeatable",
+    )
+    task_node_parser.add_argument(
+        "--file",
+        action="append",
+        default=[],
+        metavar="REPO-RELATIVE",
+        help="a file beneath --repo for the delegate to read; repeatable",
+    )
+    task_node_parser.add_argument(
+        "--skill",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a skill to embed in the delegate's prompt; repeatable",
+    )
+    task_node_parser.add_argument(
+        "--results",
+        metavar="PATH",
+        help="the orchestrator run root (default <record>/.orchestrator/, which the dossier git-ignores)",
+    )
+    task_node_parser.add_argument(
+        "--timeout",
+        type=_positive_seconds,
+        default=plan_review.DEFAULT_TIMEOUT_SECONDS,
+        help=f"cancel the delegate and fail after N seconds (default {plan_review.DEFAULT_TIMEOUT_SECONDS:g}); "
         "a hang backstop, not a cadence",
     )
 
@@ -1842,6 +1899,22 @@ def _run_review_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_task_node(args: argparse.Namespace) -> int:
+    report = task_node.run_task_node(
+        record=Path(args.record),
+        repo=Path(args.repo),
+        seat=args.seat,
+        task=Path(args.task),
+        inline=[Path(entry) for entry in args.inline],
+        files=args.file,
+        skills=args.skill,
+        results=Path(args.results) if args.results else None,
+        timeout=args.timeout,
+    )
+    print(f"report: {report}")
+    return 0
+
+
 _HANDLERS = {
     "check-plan": _run_check_plan,
     "init": _run_init,
@@ -1864,6 +1937,7 @@ _HANDLERS = {
     "answer-child": _run_answer_child,
     "stop-child": _run_stop_child,
     "review-plan": _run_review_plan,
+    "task-node": _run_task_node,
     "campaign-preflight": _run_campaign_preflight,
     "dossier": _run_dossier,
 }

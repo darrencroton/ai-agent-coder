@@ -1,0 +1,308 @@
+"""Tests for `task-node`: the request is built from the task file, the brief and
+the inline files, everything refused is refused before a launch, and a run that
+failed, timed out or came back empty never reads as a finished reading.
+
+No delegate is run here: `plan_review._DELEGATE_JOBS`, which `task-node`
+launches through, is pointed at a stand-in script that logs each step and
+answers from a per-test config, and that can stay running until it is
+cancelled. The built request is still checked by the orchestrator's own
+`validate_contract`, which launches nothing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_SKILLS_DIR = Path(__file__).resolve().parents[2]
+for _scripts in (_SKILLS_DIR / "project-manager" / "scripts", _SKILLS_DIR / "orchestrator" / "scripts"):
+    if str(_scripts) not in sys.path:
+        sys.path.insert(0, str(_scripts))
+
+from delegate_contract import validate_contract  # noqa: E402
+from pm_test_helpers import PlanTestCase  # noqa: E402
+
+from pm_lib import PmError  # noqa: E402
+from pm_lib import plan_review  # noqa: E402
+from pm_lib import task_node  # noqa: E402
+
+_EXCLUSIONS = "- product: docs/dev\n- No seat deletes a file.\n- CM only: none"
+_BRIEF = f"# Brief\n\n## Exclusions\n{_EXCLUSIONS}\n\n## Later\nx\n"
+_TASK = "Audit the receipt.\n\nAnswer in two lines, under a heading of your choice.\n"
+
+# The stand-in for delegate_jobs.py, answering from the config file beside it.
+# With `hang` set the delegate is running until a `cancel` that succeeds.
+_FAKE_DELEGATE_JOBS = """\
+import json, os, sys
+from pathlib import Path
+
+here = Path(__file__).parent
+config = json.loads((here / "config.json").read_text())
+root = os.environ.get(config["root_env"])
+with open(config["log"], "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "root": root}) + "\\n")
+command = sys.argv[1]
+cancelled = here / "cancelled"
+if command == "init":
+    run = Path(root) / "task-node-fake"
+    run.mkdir(parents=True, exist_ok=True)
+    print(run)
+elif command == "wait":
+    sys.exit(config["wait_code"])
+elif command == "status":
+    label = sys.argv[sys.argv.index("--label") + 1]
+    running = config["hang"] and not cancelled.exists()
+    state = "running" if running else "cancelled" if config["hang"] else config["state"]
+    print(json.dumps([{"label": label, "state": state, "running": running, "returncode": None, "command": ["ARGV"]}]))
+elif command == "cancel":
+    if config["cancel_code"]:
+        sys.exit("SIGKILL denied")
+    cancelled.touch()
+elif command == "extract":
+    if not config["report"]:
+        sys.exit("No output available")
+    sys.stdout.write(config["report"])
+"""
+
+
+class TaskNodeFixture(PlanTestCase):
+    """A dossier (a git repository) with a brief, a task file and a file to
+    inline, and a product repository."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = Path(self._tmp.name).resolve()
+        self.dossier = self.root / "dossier"
+        self.dossier.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.dossier)], check=True)
+        (self.dossier / "brief.md").write_text(_BRIEF, encoding="utf-8")
+        self.task = self.dossier / "task.md"
+        self.task.write_text(_TASK, encoding="utf-8")
+        self.excerpt = self.dossier / "excerpt.md"
+        self.excerpt.write_text("```\nan open fence\n\nLAST-LINE\n", encoding="utf-8")
+        self.record = self.dossier / "tasks" / "Audit_1"
+        self.seat = ("codex", "gpt-6.1-sol", "high")
+
+
+class BuildTaskNodeTests(TaskNodeFixture):
+    def build(self) -> tuple[dict, dict]:
+        return task_node.build_task_node(
+            record=self.record,
+            dossier=self.dossier,
+            repo=self.repo.resolve(),
+            seat=self.seat,
+            task=self.task,
+            inline=[self.excerpt],
+            files=["README.md"],
+            skills=["code-review", "drift-audit"],
+            artifact_root=self.record / ".orchestrator",
+        )
+
+    def test_the_request_is_read_only_and_opens_with_the_exclusions(self) -> None:
+        policy, request = self.build()
+
+        context = request["context"]
+        self.assertTrue(context.startswith(plan_review.exclusions_block(_EXCLUSIONS) + "\n\n"), context[:80])
+        self.assertNotIn("## Later", context)
+        digest = hashlib.sha256(self.excerpt.read_bytes()).hexdigest()
+        self.assertIn(
+            f"===== BEGIN {self.excerpt} (SHA-256 {digest}) =====\n```\nan open fence\n\nLAST-LINE\n===== END", context
+        )
+        self.assertEqual((request["access"], policy["required_access"]), ("read-only", ["read-only"]))
+        self.assertEqual(request["task"], _TASK)
+        self.assertEqual(request["plan_sha256"], hashlib.sha256(self.task.read_bytes()).hexdigest())
+        self.assertEqual(policy["plan_path"], str(self.task))
+        self.assertEqual(request["files"], ["README.md"])
+        self.assertEqual(request["required_skills"], ["code-review", "drift-audit"])
+        self.assertEqual(request["label"], "01-codex-audit-1-task-node")
+        constraints = " ".join(request["constraints"])
+        self.assertIn("no rm, unlink or mv", constraints)
+        self.assertIn("Read nothing the campaign's Exclusions", constraints)
+        self.assertIn("by any other route", constraints)
+        self.assertNotIn("SECTION:", request["expected_output"] + constraints)
+
+    def test_the_orchestrator_accepts_the_policy_and_request(self) -> None:
+        policy, request = self.build()
+
+        contract = validate_contract(policy, request, self.record / ".orchestrator" / "run")
+
+        self.assertEqual(contract["access"], "read-only")
+
+
+class RunTaskNodeTests(TaskNodeFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.fake_dir = self.root / "fake"
+        self.fake_dir.mkdir()
+        fake = self.fake_dir / "delegate_jobs.py"
+        fake.write_text(_FAKE_DELEGATE_JOBS, encoding="utf-8")
+        self.log = self.fake_dir / "log.jsonl"
+        patcher = mock.patch.object(plan_review, "_DELEGATE_JOBS", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.configure(report="All is well.\n")
+
+    def configure(
+        self,
+        *,
+        report: str,
+        wait_code: int = 0,
+        state: str = "completed",
+        hang: bool = False,
+        cancel_code: int = 0,
+    ) -> None:
+        config = {
+            "log": str(self.log),
+            "root_env": plan_review._ARTIFACT_ROOT_ENV,
+            "report": report,
+            "wait_code": wait_code,
+            "state": state,
+            "hang": hang,
+            "cancel_code": cancel_code,
+        }
+        (self.fake_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
+
+    def steps(self) -> list[dict]:
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def step_names(self) -> list[str]:
+        return [step["argv"][0] for step in self.steps()]
+
+    def run_node(self, **kwargs) -> Path:
+        arguments = {"record": self.record, "repo": self.repo, "seat": self.seat, "task": self.task, **kwargs}
+        return task_node.run_task_node(**arguments)
+
+    def recorded(self, name: str) -> str:
+        return (self.record / name).read_text(encoding="utf-8")
+
+    def test_the_cli_records_the_run_and_prints_only_the_reports_path(self) -> None:
+        self.record.mkdir(parents=True)
+
+        code, out, err = self.run_cli(
+            [
+                "task-node",
+                *("--record", str(self.record), "--repo", str(self.repo), "--seat", "codex gpt-6.1-sol high"),
+                *("--task", str(self.task), "--inline", str(self.excerpt), "--inline", str(self.task)),
+                *("--file", "README.md", "--skill", "code-review", "--skill", "drift-audit"),
+                *("--timeout", "90"),
+            ]
+        )
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, f"report: {self.record / 'report.md'}\n")
+        self.assertEqual(self.recorded("report.md"), "All is well.\n")
+        request = json.loads(self.recorded("request.json"))
+        self.assertEqual(request["required_skills"], ["code-review", "drift-audit"])
+        self.assertEqual(request["files"], ["README.md"])
+        self.assertEqual(request["context"].count("===== BEGIN "), 2)
+        self.assertEqual(json.loads(self.recorded("delegate-policy.json"))["required_model"], "gpt-6.1-sol")
+        self.assertEqual(
+            json.loads(self.recorded("status.json")),
+            {"label": request["label"], "state": "completed", "running": False, "returncode": None},
+        )
+        self.assertEqual(self.step_names(), ["init", "launch", "wait", "status", "extract"])
+        self.assertEqual({step["root"] for step in self.steps()}, {str(self.record / ".orchestrator")})
+        self.assertIn("90", self.steps()[2]["argv"])
+
+    def test_results_moves_the_run_root(self) -> None:
+        results = self.root / "results"
+
+        self.run_node(results=results)
+
+        self.assertEqual({step["root"] for step in self.steps()}, {str(results)})
+        self.assertEqual(json.loads(self.recorded("delegate-policy.json"))["delegate_artifact_root"], str(results))
+
+    def test_a_record_that_holds_anything_is_refused_and_left_as_it_was(self) -> None:
+        self.run_node()
+        first = self.recorded("report.md")
+        self.log.unlink()
+        self.configure(report="A second reading.\n")
+
+        with self.assertRaisesRegex(PmError, "is not empty"):
+            self.run_node()
+        with self.assertRaisesRegex(PmError, "is not a directory"):
+            self.run_node(record=self.task)
+
+        self.assertEqual(self.recorded("report.md"), first)
+        self.assertFalse(self.log.exists())
+
+    def assert_refused(self, message: str, **kwargs) -> None:
+        with self.assertRaisesRegex(PmError, message):
+            self.run_node(**kwargs)
+        self.assertFalse(self.log.exists(), "something was launched")
+        self.assertFalse(kwargs.get("record", self.record).exists(), "a record was left behind")
+
+    def test_bad_inputs_are_refused_before_anything_is_launched(self) -> None:
+        binary = self.dossier / "binary.dat"
+        binary.write_bytes(b"\xff\xfe\x00")
+        empty = self.dossier / "empty.md"
+        empty.write_text("\n", encoding="utf-8")
+
+        self.assert_refused("lies in no git repository", record=self.root / "outside")
+        self.assert_refused("inline file could not be read", inline=[self.dossier / "absent.md"])
+        self.assert_refused("inline file could not be read", inline=[binary])
+        self.assert_refused("task file could not be read", task=binary)
+        self.assert_refused("task file is empty", task=empty)
+        self.assert_refused("product repository does not exist", repo=self.root / "absent")
+
+    def test_a_dossier_without_a_brief_or_exclusions_is_refused(self) -> None:
+        brief = self.dossier / "brief.md"
+        brief.write_text("# Brief\n\n## Exclusions\n\n## Later\nx\n", encoding="utf-8")
+        self.assert_refused("has no ## Exclusions section; a task node carries it")
+        brief.unlink()
+        self.assert_refused("brief could not be read")
+
+    def test_a_failed_run_says_so_and_keeps_what_came_back(self) -> None:
+        self.configure(report="Half a reading.\n", wait_code=1, state="failed")
+
+        with self.assertRaisesRegex(PmError, "the delegate failed \\(state=failed.*the report is at"):
+            self.run_node()
+
+        self.assertEqual(self.recorded("report.md"), "Half a reading.\n")
+        self.assertEqual(json.loads(self.recorded("status.json"))["state"], "failed")
+
+    def test_an_empty_run_says_so(self) -> None:
+        for name, wait_code, state, report in (("clean-exit", 1, "incomplete", ""), ("blank", 0, "completed", " \n")):
+            with self.subTest(name):
+                self.configure(report=report, wait_code=wait_code, state=state)
+                record = self.dossier / "tasks" / name
+
+                with self.assertRaisesRegex(PmError, "the run is empty.*no report came back"):
+                    self.run_node(record=record)
+
+                self.assertTrue((record / "status.json").is_file())
+                self.assertFalse((record / "report.md").exists())
+
+    def test_a_timeout_cancels_the_delegate_and_keeps_what_came_back(self) -> None:
+        self.configure(report="As far as I got.\n", wait_code=1, hang=True)
+
+        code, out, err = self.run_cli(
+            [
+                "task-node",
+                *("--record", str(self.record), "--repo", str(self.repo), "--seat", "codex gpt-6.1-sol high"),
+                *("--task", str(self.task), "--timeout", "5"),
+            ]
+        )
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("timed out after 5s and was cancelled; the report is at", err)
+        self.assertEqual(self.step_names(), ["init", "launch", "wait", "status", "cancel", "status", "extract"])
+        self.assertEqual(json.loads(self.recorded("status.json"))["state"], "cancelled")
+        self.assertEqual(self.recorded("report.md"), "As far as I got.\n")
+
+    def test_a_cancel_that_fails_is_reported_as_one(self) -> None:
+        self.configure(report="", wait_code=1, hang=True, cancel_code=1)
+
+        with self.assertRaisesRegex(PmError, "cancelling it failed, so it may still be running .*SIGKILL denied"):
+            self.run_node()
+
+        self.assertTrue(json.loads(self.recorded("status.json"))["running"])
+
+
+if __name__ == "__main__":
+    unittest.main()

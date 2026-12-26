@@ -25,6 +25,10 @@ state goes under the `ORCHESTRATOR_ARTIFACT_ROOT` override, `--results` or
 `<round dir>/orchestrator/` by default, which lies inside the dossier
 repository, so the dossier git-ignores `nodes/*/reviews/*/orchestrator/`
 (`launch-child` refuses a node directory with untracked files).
+
+`task-node` (`task_node`) launches its delegate through this module's
+`run_delegate`, and gives it the Exclusions under the same wording
+(`exclusions_block`, `NO_DELETE_CONSTRAINT`, `READ_NOTHING_EXCLUDED`).
 """
 
 from __future__ import annotations
@@ -95,6 +99,13 @@ def _result_line(report: str) -> str:
     return results[0] if len(results) == 1 and _RESULT_RE.match(results[0]) else ""
 
 
+# How a delegate launched from here is told what the brief's Exclusions bind it
+# to; `review-plan` and `task-node` share the wording.
+NO_DELETE_CONSTRAINT = "Delete or move nothing, not even a scratch file of your own: no rm, unlink or mv."
+READ_NOTHING_EXCLUDED = (
+    "Read nothing the campaign's Exclusions at the top of the context name, in any checkout, directory or git history"
+)
+
 # The plan-review template's constraints and output contract
 # (skills/orchestrator/references/templates.md, *Plan review*), adapted to a
 # fresh request per round: the dispositions section answers the previous
@@ -115,6 +126,24 @@ class ReviewRound:
     label: str
     result_line: str
     report: Path
+
+
+@dataclass(frozen=True)
+class DelegateRun:
+    """What one `run_delegate` launch came back with. The caller words any failure."""
+
+    finished: bool  # `wait` exited 0
+    state: str | None
+    returncode: int | None
+    report: Path  # written only when something came back
+    report_text: str
+    cancelled: bool  # `wait` gave up on a running delegate, which was then told to stop
+    cancel_failure: str  # why that cancel did not take; "" when it did, or none was needed
+
+    @property
+    def kept(self) -> str:
+        """The clause a failure message ends with, saying where what came back is."""
+        return f"; the report is at {self.report}" if self.report.exists() else "; no report came back"
 
 
 def next_round(node_dir: Path) -> int:
@@ -213,8 +242,7 @@ def build_round(
     dispositioned = f"those the {prior} dispositions in the context settle" if prior_dispositions else "none"
     context = "\n\n".join(
         [
-            "THE CAMPAIGN'S EXCLUSIONS (brief.md, copied as written; they bind you: read nothing they name, by any "
-            "route, a filesystem search or git history included):\n\n" + exclusions,
+            exclusions_block(exclusions),
             f"Node {node}, plan review round {number}. The plan lives in the campaign dossier, outside the "
             "product repository, so it is inlined here rather than listed in files; its SHA-256 is bound by "
             "the delegate policy's plan_path.",
@@ -242,9 +270,9 @@ def build_round(
         "constraints": [
             "Review the plan only; do not review or propose code.",
             "Do not build, run make or tests, or write any file.",
-            "Delete or move nothing, not even a scratch file of your own: no rm, unlink or mv.",
-            "Read nothing the campaign's Exclusions at the top of the context name, in any checkout, directory or "
-            "git history, and search no filesystem path outside the repository you are in and the files given.",
+            NO_DELETE_CONSTRAINT,
+            f"{READ_NOTHING_EXCLUDED}, and search no filesystem path outside the repository you are in and the "
+            "files given.",
             "Cite the plan section for every finding and path:line for any claim about the product.",
             f"Do not re-raise these dispositioned items: {dispositioned}.",
         ],
@@ -289,8 +317,55 @@ def review_plan(
     )
 
     this_round.mkdir(parents=True, exist_ok=False)
-    policy_file = this_round / "delegate-policy.json"
-    request_file = this_round / "request.json"
+    where = f"review-plan round {number} ({this_round})"
+    run = run_delegate(
+        record=this_round,
+        policy=policy,
+        request=request,
+        artifact_root=artifact_root,
+        timeout=timeout,
+        prefix="review-plan",
+        where=where,
+    )
+    if not run.finished:
+        raise PmError(
+            f"{where}: the delegate did not finish cleanly (state={run.state}, returncode={run.returncode}){run.kept}"
+        )
+    if not run.report_text.strip():
+        raise PmError(f"{where}: the delegate's report is empty")
+    result_line = _result_line(run.report_text)
+    if not result_line:
+        first = next(line.strip() for line in run.report_text.splitlines() if line.strip())
+        raise PmError(
+            f"{where}: the report has no single RESULT: clean or RESULT: revise line before its first SECTION: "
+            f"(it opens {first[:80]!r}){run.kept}"
+        )
+    return ReviewRound(round_dir=this_round, label=request["label"], result_line=result_line, report=run.report)
+
+
+def run_delegate(
+    *,
+    record: Path,
+    policy: dict,
+    request: dict,
+    artifact_root: Path,
+    timeout: float,
+    prefix: str,
+    where: str,
+) -> DelegateRun:
+    """Launch `request` under `policy` through the orchestrator and record it in `record`.
+
+    Writes `delegate-policy.json` and `request.json` into the existing
+    directory `record`, then runs init, launch, wait, cancel (only when
+    `wait` left the delegate running), status and extract, with the
+    orchestrator's run state under `artifact_root`, and records `status.json`
+    and, when anything came back, `report.md` beside them. A failing init,
+    launch or status, and a failing extract after a clean wait, raise
+    PmError. A delegate that failed, timed out or reported nothing does not:
+    what happened is returned for the caller to judge and word.
+    """
+    policy_file = record / "delegate-policy.json"
+    request_file = record / "request.json"
     for path, payload in ((policy_file, policy), (request_file, request)):
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
@@ -303,57 +378,51 @@ def review_plan(
             capture_output=True,
             text=True,
             env=env,
-            cwd=this_round,
+            cwd=record,
         )
         if check and completed.returncode != 0:
-            raise PmError(
-                f"review-plan round {number} ({this_round}): delegate_jobs.py {name} exited "
-                f"{completed.returncode}: {_tail(completed)}"
-            )
+            raise PmError(f"{where}: delegate_jobs.py {name} exited {completed.returncode}: {_tail(completed)}")
         return completed
 
-    run_lines = step("init", "--prefix", "review-plan").stdout.strip().splitlines()
+    run_lines = step("init", "--prefix", prefix).stdout.strip().splitlines()
     if not run_lines:
-        raise PmError(f"review-plan round {number} ({this_round}): delegate_jobs.py init printed no run directory")
+        raise PmError(f"{where}: delegate_jobs.py init printed no run directory")
     run_dir = run_lines[-1]
     step("launch", "--run-dir", run_dir, "--policy", str(policy_file), "--request", str(request_file))
     waited = step("wait", "--run-dir", run_dir, "--label", label, "--timeout", f"{timeout:g}", check=False)
     status = _status(step, run_dir, label)
-    if waited.returncode != 0 and status.get("running"):
-        # Timed out: a wait that gave up must not leave a reviewer running.
-        step("cancel", "--run-dir", run_dir, "--label", label, check=False)
+    cancelled = waited.returncode != 0 and bool(status.get("running"))
+    cancel_failure = ""
+    if cancelled:
+        # Timed out: a wait that gave up must not leave a delegate running.
+        cancel = step("cancel", "--run-dir", run_dir, "--label", label, check=False)
         status = _status(step, run_dir, label)
+        if cancel.returncode != 0:
+            cancel_failure = f"delegate_jobs.py cancel exited {cancel.returncode}: {_tail(cancel)}"
+        elif status.get("running"):
+            cancel_failure = "it is still running after delegate_jobs.py cancel"
     # The composed command carries the whole rendered prompt (tens of
     # kilobytes); the request is recorded beside it and the orchestrator's run
-    # directory keeps the command, so the round's status record omits it.
+    # directory keeps the command, so the status record omits it.
     recorded = {key: value for key, value in status.items() if key != "command"}
-    (this_round / "status.json").write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (record / "status.json").write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     # A failed delegate may have no output at all, which `extract` reports as
-    # an error; that is the wait failure below, not an extract failure.
+    # an error; that is the wait failure, not an extract failure.
     extracted = step("extract", "--run-dir", run_dir, "--label", label, check=waited.returncode == 0)
     report_text = extracted.stdout if extracted.returncode == 0 else ""
-    report = this_round / "report.md"
+    report = record / "report.md"
     if report_text.strip():
         report.write_text(report_text.rstrip() + "\n", encoding="utf-8")
-    where = f"review-plan round {number} ({this_round})"
-    kept = f"; the report is at {report}" if report.exists() else "; no report came back"
-
-    if waited.returncode != 0:
-        raise PmError(
-            f"{where}: the delegate did not finish cleanly (state={status.get('state')}, "
-            f"returncode={status.get('returncode')}){kept}"
-        )
-    if not report_text.strip():
-        raise PmError(f"{where}: the delegate's report is empty")
-    result_line = _result_line(report_text)
-    if not result_line:
-        first = next(line.strip() for line in report_text.splitlines() if line.strip())
-        raise PmError(
-            f"{where}: the report has no single RESULT: clean or RESULT: revise line before its first SECTION: "
-            f"(it opens {first[:80]!r}){kept}"
-        )
-    return ReviewRound(round_dir=this_round, label=label, result_line=result_line, report=report)
+    return DelegateRun(
+        finished=waited.returncode == 0,
+        state=status.get("state"),
+        returncode=status.get("returncode"),
+        report=report,
+        report_text=report_text,
+        cancelled=cancelled,
+        cancel_failure=cancel_failure,
+    )
 
 
 def _status(step, run_dir: str, label: str) -> dict:
@@ -365,11 +434,20 @@ def _status(step, run_dir: str, label: str) -> dict:
         raise PmError(f"delegate_jobs.py status gave no readable entry for {label}: {_tail(completed)}") from None
 
 
-def _brief_exclusions(dossier: Path) -> str:
-    """The dossier brief's `## Exclusions` text, which every plan reviewer's context opens with.
+def exclusions_block(exclusions: str) -> str:
+    """The brief's Exclusions text as written, under the wording a delegate's context opens with."""
+    return (
+        "THE CAMPAIGN'S EXCLUSIONS (brief.md, copied as written; they bind you: read nothing they name, by any "
+        "route, a filesystem search or git history included):\n\n" + exclusions
+    )
+
+
+def _brief_exclusions(dossier: Path, carrier: str = "a plan review") -> str:
+    """The dossier brief's `## Exclusions` text, which every delegate's context opens with.
 
     Fails closed: a dossier with no brief, or a brief with no such section, is refused, since a
-    review commissioned without the exclusions is one whose reviewer was never told them.
+    delegate commissioned without the exclusions is one that was never told them. `carrier`
+    names what was being commissioned in that refusal.
     """
     brief = dossier / sandbox.BRIEF_NAME
     try:
@@ -377,7 +455,7 @@ def _brief_exclusions(dossier: Path) -> str:
     except (OSError, UnicodeDecodeError) as exc:
         raise PmError(f"the dossier's brief could not be read: {brief} ({exc})") from exc
     if not text:
-        raise PmError(f"the dossier's brief {brief} has no ## Exclusions section; a plan review carries it")
+        raise PmError(f"the dossier's brief {brief} has no ## Exclusions section; {carrier} carries it")
     return text
 
 
