@@ -1326,6 +1326,15 @@ class DelegateContractTests(unittest.TestCase):
                     self.run_dir, "02-qwen-orphan", ["qwen", "--prompt", "prompt"], cwd=self.repo
                 )
 
+    def test_a_prompt_too_long_for_the_command_line_is_refused_plainly(self):
+        """The real limit of the host: 4 MB is past Linux's per argument and macOS's in all."""
+        delegate_jobs.ensure_manifest(self.run_dir)
+        with self.assertRaisesRegex(delegate_jobs.DelegateJobsError, "too long .*4000000 bytes"):
+            delegate_jobs.start_tracked_delegate(
+                self.run_dir, "01-qwen-long", ["qwen", "--prompt", "x" * 4_000_000], cwd=self.repo
+            )
+        self.assertEqual(delegate_jobs.load_manifest(self.run_dir)["delegates"], {})
+
     def test_tracked_launch_preserves_settable_id_when_capture_fails(self):
         delegate_jobs.ensure_manifest(self.run_dir)
         process = mock.Mock(pid=4242)

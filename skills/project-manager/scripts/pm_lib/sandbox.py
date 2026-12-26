@@ -801,7 +801,8 @@ def exclusion_note(path: str) -> str:
     if _linux():
         return (
             f"the sandbox on Linux adds no deny for product path {path} (a `**` pattern is ignored); the sparse"
-            " checkout and the prompt are what protect it"
+            " checkout and the prompt are what protect it, so deny a copy in any other checkout, your own included, by"
+            " its absolute path in the policy's `denyRead`"
         )
     # A glob at any depth, so a short or common name hides every same-named path inside the sandbox too.
     return f"a sandboxed child denies /**/{path}, every path of that name at any depth"

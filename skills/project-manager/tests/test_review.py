@@ -1426,6 +1426,26 @@ class TestReviewEndToEnd(ReviewCommandTestCase):
             "file-sourced rulings must render before --adjudicated flag rulings",
         )
 
+    def test_a_prompt_too_long_for_the_command_line_is_refused_plainly(self) -> None:
+        """The real limit of the host: 4 MB is past Linux's per argument and macOS's in all. No seat is retried."""
+        token, before_head, run_dir = self._init_and_advance()
+        state = state_mod.load_state(run_dir, token)
+        self.set_current_slice(state, token, run_dir, slice_id="Slice 1", before_head=before_head, reviewer_pids=[])
+        self._advance_head()
+        ruling = self.repo.parent / "adjudications.txt"
+        ruling.write_text("x" * 4_000_000 + "\n", encoding="utf-8")
+        reviewer = _write_fake_reviewer(self.repo.parent / "fake_rv.sh", 'echo "## Verdict\n- PASS"')
+
+        argv = ["review", "--slice", "Slice 1", "--skill", "code-review", "--tool", "faketool", "--token", token]
+        code, out, err = self.run_cli_in_repo(
+            [*argv, "--reviewer-command", str(reviewer), "--adjudicated-file", str(ruling)]
+        )
+
+        self.assertEqual(code, 2)
+        self.assertIn("the reviewer's prompt is too long", err)
+        self.assertNotIn("retrying", out)
+        self.assertEqual(state_mod.load_state(run_dir, token)["slices"][0].get("reviews") or [], [])
+
     def test_adjudicated_file_with_no_ruling_fails_closed_naming_the_file(self) -> None:
         token, before_head, run_dir = self._init_and_advance()
         state = state_mod.load_state(run_dir, token)

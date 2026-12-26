@@ -307,6 +307,7 @@ The request:
 
 - Its context opens with the brief's `## Exclusions` text under one wording, which tells the delegate that a path on the `CM only:` line is excluded for it too. A dossier whose brief has no such section is refused before anything is launched.
 - Its constraints forbid deleting or moving any file and reading what the Exclusions name. The toolkit puts them in the request (mechanical); that the delegate keeps to them is a prompt rule, and how far the harness enforces read-only is the orchestrator's access-mode contract.
+- The whole prompt, embedded skills included, travels in the harness's command line, so one that is too long fails at launch, saying so (128 KB on Linux, about 1 MB on macOS). `review-plan` spends about 35 KB of it before the plan, its cited decisions, and the last round's report and dispositions.
 
 The record, beside whatever each command adds:
 
@@ -367,7 +368,7 @@ task-node --record DIR --repo PATH --seat "TOOL MODEL [EFFORT]" --task FILE
 ### The request
 
 - Read-only. The task file's text is its task, as written, with its digest bound.
-- After the Exclusions, its context holds each `--inline` file whole, under its path and SHA-256. The context travels in the harness's command line, so a very large file fails at launch (about 1 MB in all on macOS, 128 KB on Linux).
+- After the Exclusions, its context holds each `--inline` file whole, under its path and SHA-256.
 - Its constraints also forbid writing any file (a prompt rule).
 - It passes on every `--file` and `--skill`, and sets no output format.
 

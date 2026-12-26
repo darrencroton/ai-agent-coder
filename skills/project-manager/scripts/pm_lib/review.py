@@ -20,6 +20,7 @@ the PM seat nothing but the wait.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shlex
@@ -726,17 +727,28 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
         popen_command = sandbox.wrap_command(policy_path, command, tmpdir=tmpdir)
 
     with open(report_original, "wb") as stdout_handle, open(stderr_path, "wb") as stderr_handle:
-        process = subprocess.Popen(
-            # stdin=DEVNULL: `codex exec` blocks on inherited stdin ("Reading
-            # additional input from stdin...") and the hang looks like a slow model.
-            popen_command,
-            cwd=str(repo),
-            stdout=stdout_handle,
-            stderr=stderr_handle,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-            env=reviewer_env,
-        )
+        try:
+            process = subprocess.Popen(
+                # stdin=DEVNULL: `codex exec` blocks on inherited stdin ("Reading
+                # additional input from stdin...") and the hang looks like a slow model.
+                popen_command,
+                cwd=str(repo),
+                stdout=stdout_handle,
+                stderr=stderr_handle,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                env=reviewer_env,
+            )
+        except OSError as exc:
+            if exc.errno != errno.E2BIG:
+                raise
+            # Raised, not returned as a failure: a retry or a fallback seat would be sent the same prompt.
+            raise PmError(
+                "the reviewer's prompt is too long for this host's command line, which carries it: "
+                f"{len(prompt_text.encode('utf-8'))} bytes, where Linux takes 128 KB in one argument and macOS about "
+                f"1 MB in all. See what fills it in {run_dir / prompt_relative}. Shorten the adjudications; the "
+                "plan is frozen, so a shorter slice needs a new run"
+            ) from None
         # start_new_session=True makes the child its own process-group
         # leader, so its pgid equals its pid at creation time — no
         # getpgid() race against a fast-exiting process.

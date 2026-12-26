@@ -13,6 +13,7 @@ contract.
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -761,14 +762,24 @@ def start_tracked_delegate(
             "--",
             *command,
         ]
-        process = subprocess.Popen(
-            wrapper_cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-        )
+        try:
+            process = subprocess.Popen(
+                wrapper_cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError as exc:
+            if exc.errno != errno.E2BIG:
+                raise
+            longest = max(len(os.fsencode(part)) for part in command)
+            raise DelegateJobsError(
+                f"the delegate's prompt is too long for this host's command line, which carries it: {longest} bytes, "
+                "where Linux takes 128 KB in one argument and macOS about 1 MB in all. Shorten what the request "
+                "inlines, or name repository files in `files` for the delegate to read."
+            ) from None
         try:
             initial_session_id = continuation.get("parent_session_id") if continuation else None
             if initial_session_id is None and tool_name in {"claude", "copilot", "opencode"}:

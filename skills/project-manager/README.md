@@ -185,7 +185,7 @@ Clean up with your normal tools when a run is done; `.pm/` and `<git-dir>/pm/` a
 
 ## Verify your setup (no real model, ~1 minute)
 
-From an empty scratch directory:
+From an empty scratch directory (in an interactive zsh, the macOS default, run `setopt interactive_comments` first, or the `#` comments are read as arguments):
 
 ```sh
 git init -q -b main trial && cd trial && git commit --allow-empty -q -m base
@@ -248,7 +248,7 @@ You should see the floor pass 7/7, the acceptance land with an assessment, a run
 
 ## Verify campaign mode (no real model, ~2 minutes)
 
-A model-free check of the child commands, a protected instrument, a brief's product exclusion, the dossier commands and the archive; the child PM is a fake. From an empty scratch directory:
+A model-free check of the child commands, a protected instrument, a brief's product exclusion, the dossier commands and the archive; the child PM is a fake. From an empty scratch directory (in an interactive zsh, the macOS default, run `setopt interactive_comments` first, or the `#` comments are read as arguments):
 
 ```sh
 PM=<path-to>/skills/project-manager/scripts/pm.py
@@ -258,7 +258,8 @@ echo '{"schema": 1, "protected_paths": ["instruments/"]}' > campaign-policy.json
 printf 'output/\n' > .gitignore
 git add -A && git commit -q -m "instrument, policy and an excluded path"
 cd .. && git init -q -b main dossier && mkdir -p dossier/nodes/n1   # the dossier: a brief, and a node whose launcher is the fake's prompt
-printf '# Brief: t\n## Allowed paths\n- Git-ignored output directories: `output/`\n## Sandbox\n- none\n## Exclusions\n- product: secret\n' > dossier/brief.md
+LEDGER=$PWD/ledger   # the brief and launch-child must name the same path
+printf '# Brief: t\n## Allowed paths\n- Git-ignored output directories: `output/`\n- Ledger directory: `%s`\n## Sandbox\n- none\n## Exclusions\n- product: secret\n' "$LEDGER" > dossier/brief.md
 { echo '## Slice 1: edit the instrument'   # a node plan whose surface reaches the instrument
   for s in "Intended Change" "Explicit Non-Goals" "Validation Plan" "Rollback Path"; do printf '### %s\n- n/a\n' "$s"; done
   printf '### Acceptance Criteria\n- [ ] edited\n### Authorized Surface\n- Files allowed to change:\n  - instruments/check_t1.py\n'
@@ -274,7 +275,7 @@ FAKE
 (cd dossier && git add -A && git commit -q -m "brief and node n1")   # launch-child refuses an uncommitted node directory
 cd product
 python3 $PM check-plan --plan ../dossier/nodes/n1/plan.md --repo . --policy campaign-policy.json   # expect: exit 2, ERROR ... reaches protected path 'instruments/'
-launch=$(python3 $PM launch-child --repo . --base main --branch campaign/t/n1 --worktree ../n1 --prompt-file ../dossier/nodes/n1/launcher.md --harness fake --harness-command "sh $PWD/../fake-child.sh")
+launch=$(python3 $PM launch-child --repo . --base main --branch campaign/t/n1 --worktree ../n1 --prompt-file ../dossier/nodes/n1/launcher.md --harness fake --harness-command "sh ../fake-child.sh" --ledger-dir "$LEDGER")
 echo "$launch"; SOCK=$(echo "$launch" | grep -o 'socket=[^ ]*' | head -1 | cut -d= -f2)   # the socket, from the launch line (a sandboxed launch prints extra lines); to watch an unsandboxed child, tmux -L $SOCK attach
 ls ../n1/secret; git -C ../n1 status --short                # expect: No such file or directory, and a clean status (the sparse checkout)
 python3 $PM wait-child --worktree ../n1 --wait 30      # expect: question present: yes
