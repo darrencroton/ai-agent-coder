@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import signal
 import subprocess
 import sys
 import unittest
@@ -37,9 +38,10 @@ _TASK = "Audit the receipt.\n\nAnswer in two lines, under a heading of your choi
 
 # The stand-in for delegate_jobs.py, answering from the config file beside it.
 # With `hang` set the delegate is running until a `cancel` that succeeds and is
-# not told to `ignore_cancel`.
+# not told to `ignore_cancel`. The step named by `signal_at` sends `signum` to
+# the command that ran it; a signalled `wait` then stays up until it is ended.
 _FAKE_DELEGATE_JOBS = """\
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 
 here = Path(__file__).parent
@@ -49,6 +51,14 @@ with open(config["log"], "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "root": root}) + "\\n")
 command = sys.argv[1]
 cancelled = here / "cancelled"
+if command == config["signal_at"]:
+    if command == "wait":
+        (here / "status-at-wait.json").write_text(Path("status.json").read_text())
+    os.kill(os.getppid(), config["signum"])
+    if command == "wait" and config["wait_code"]:
+        time.sleep(60)
+if command == "launch":
+    sys.exit(config["launch_code"])
 if command == "init":
     run = Path(root) / "task-node-fake"
     run.mkdir(parents=True, exist_ok=True)
@@ -58,9 +68,11 @@ elif command == "wait":
 elif command == "status":
     label = sys.argv[sys.argv.index("--label") + 1]
     running = config["hang"] and not cancelled.exists()
-    state = "running" if running else "cancelled" if config["hang"] else config["state"]
+    state = "running" if running else "cancelled" if cancelled.exists() else config["state"]
     returncode = config["returncode"]
     entry = {"label": label, "state": state, "running": running, "returncode": returncode, "command": ["ARGV"]}
+    if config["failure_class"]:
+        entry["failure_class"] = config["failure_class"]
     print(json.dumps([entry]))
 elif command == "cancel":
     if config["cancel_code"]:
@@ -70,10 +82,7 @@ elif command == "cancel":
 elif command == "extract":
     if not config["report"]:
         sys.exit("No output available")
-    if "--json" in sys.argv:
-        print(json.dumps({"source": config["source"], "text": config["report"].rstrip()}))
-    else:
-        sys.stdout.write(config["report"])
+    print(json.dumps({"source": config["source"], "text": config["report"].rstrip()}))
 """
 
 
@@ -175,7 +184,12 @@ class RunTaskNodeTests(TaskNodeFixture):
         ignore_cancel: bool = False,
         source: str = "outfile",
         returncode: int | None = 0,
+        failure_class: str | None = None,
+        signal_at: str = "",
+        signum: int = 0,
+        launch_code: int = 0,
     ) -> None:
+        (self.fake_dir / "cancelled").unlink(missing_ok=True)
         config = {
             "log": str(self.log),
             "root_env": plan_review._ARTIFACT_ROOT_ENV,
@@ -187,6 +201,10 @@ class RunTaskNodeTests(TaskNodeFixture):
             "ignore_cancel": ignore_cancel,
             "source": source,
             "returncode": returncode,
+            "failure_class": failure_class,
+            "signal_at": signal_at,
+            "signum": signum,
+            "launch_code": launch_code,
         }
         (self.fake_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
 
@@ -228,9 +246,9 @@ class RunTaskNodeTests(TaskNodeFixture):
             json.loads(self.recorded("status.json")),
             {"label": request["label"], "state": "completed", "running": False, "returncode": 0},
         )
-        self.assertEqual(self.step_names(), ["init", "launch", "wait", "status", "extract"])
+        self.assertEqual(self.step_names(), ["init", "launch", "status", "wait", "status", "extract"])
         self.assertEqual({step["root"] for step in self.steps()}, {str(self.record / ".orchestrator")})
-        self.assertIn("90", self.steps()[2]["argv"])
+        self.assertIn("90", self.steps()[3]["argv"])
 
     def test_results_moves_the_run_root(self) -> None:
         results = self.root / "results"
@@ -307,7 +325,7 @@ class RunTaskNodeTests(TaskNodeFixture):
         self.assertEqual(json.loads(self.recorded("status.json"))["state"], "failed")
 
     def test_a_clean_wait_on_a_run_that_did_not_complete_is_no_success(self) -> None:
-        stalled = "state=stalled.*may still be running"
+        stalled = "the delegate stalled .* and anything left of it was cancelled"
         cancelled = "did not complete \\(state=cancelled, returncode=0\\)"
         partial = "Part of a reading.\n"
         for name, state, returncode, report, message in (
@@ -317,14 +335,76 @@ class RunTaskNodeTests(TaskNodeFixture):
             ("silent-cancel", "cancelled", 0, "", f"{cancelled}; no report came back"),
         ):
             with self.subTest(name):
+                self.log.unlink(missing_ok=True)
                 self.configure(report=report, state=state, returncode=returncode)
                 record = self.dossier / "tasks" / name
 
                 with self.assertRaisesRegex(PmError, message):
                     self.run_node(record=record)
 
+                self.assertEqual("cancel" in self.step_names(), state == "stalled")
                 written = record / "report.md"
                 self.assertEqual(written.read_text(encoding="utf-8") if written.exists() else "", report)
+
+    def test_a_stalled_delegate_that_cannot_be_cancelled_is_said_to_be(self) -> None:
+        self.configure(report="", state="stalled", returncode=None, cancel_code=1)
+
+        with self.assertRaisesRegex(PmError, "stalled .* and cancelling it failed, .*SIGKILL denied"):
+            self.run_node()
+
+    def test_a_usage_limit_is_named(self) -> None:
+        self.configure(report="Limit reached.\n", wait_code=1, state="failed", failure_class="limit")
+
+        with self.assertRaisesRegex(PmError, "the delegate failed .*; failure_class=limit; the report is at"):
+            self.run_node()
+
+    def keep_handler(self, signum: int, handler) -> None:
+        """Set `signum`'s handler for this test, so a signal the command drops never ends the runner."""
+        self.addCleanup(signal.signal, signum, signal.signal(signum, handler))
+
+    def test_an_interrupted_wait_cancels_the_delegate_and_completes_the_record(self) -> None:
+        def before(signum, frame) -> None:
+            self.fail("the signal reached the handler from before the run")
+
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signum.name):
+                self.keep_handler(signum, before)
+                self.log.unlink(missing_ok=True)
+                self.configure(report="Half way.\n", wait_code=1, hang=True, signal_at="wait", signum=signum)
+                record = self.dossier / "tasks" / signum.name
+
+                with self.assertRaisesRegex(PmError, "interrupted and the delegate was cancelled; the report is at"):
+                    self.run_node(record=record)
+
+                self.assertIn("cancel", self.step_names())
+                # What a command killed outright would have left behind.
+                at_wait = json.loads((self.fake_dir / "status-at-wait.json").read_text(encoding="utf-8"))
+                self.assertEqual(at_wait["state"], "running")
+                self.assertNotIn("command", at_wait)
+                self.assertEqual(json.loads((record / "status.json").read_text())["state"], "cancelled")
+                self.assertEqual((record / "report.md").read_text(encoding="utf-8"), "Half way.\n")
+                self.assertIs(signal.getsignal(signum), before)
+
+    def test_an_interrupted_launch_cancels_what_it_started(self) -> None:
+        self.keep_handler(signal.SIGTERM, lambda signum, frame: None)
+        for name, launch_code, message in (
+            ("launched", 0, "interrupted and the delegate was cancelled"),
+            ("launch-failed", 1, "interrupted during the launch: delegate_jobs.py launch exited 1"),
+        ):
+            with self.subTest(name):
+                self.log.unlink(missing_ok=True)
+                self.configure(report="", hang=True, signal_at="launch", signum=signal.SIGTERM, launch_code=launch_code)
+
+                with self.assertRaisesRegex(PmError, message):
+                    self.run_node(record=self.dossier / "tasks" / name)
+
+                self.assertIn("cancel", self.step_names())
+
+    def test_a_signal_ignored_on_entry_stays_ignored(self) -> None:
+        self.keep_handler(signal.SIGHUP, signal.SIG_IGN)
+        self.configure(report="Done.\n", signal_at="wait", signum=signal.SIGHUP)
+
+        self.assertTrue(self.run_node().is_file())
 
     def test_a_delegate_that_finished_after_the_wait_gave_up_is_said_to_have(self) -> None:
         self.configure(report="Just too late.\n", wait_code=1)
@@ -389,7 +469,9 @@ class RunTaskNodeTests(TaskNodeFixture):
 
         self.assertEqual((code, out), (2, ""))
         self.assertIn("timed out after 5s and was cancelled; the report is at", err)
-        self.assertEqual(self.step_names(), ["init", "launch", "wait", "status", "cancel", "status", "extract"])
+        self.assertEqual(
+            self.step_names(), ["init", "launch", "status", "wait", "status", "cancel", "status", "extract"]
+        )
         self.assertEqual(json.loads(self.recorded("status.json"))["state"], "cancelled")
         self.assertEqual(self.recorded("report.md"), "As far as I got.\n")
 

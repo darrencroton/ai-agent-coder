@@ -57,7 +57,7 @@ elif command == "status":
     label = sys.argv[sys.argv.index("--label") + 1]
     print(json.dumps([{"label": label, "state": config["state"], "running": False, "returncode": 0}]))
 elif command == "extract":
-    sys.stdout.write(config["report"])
+    print(json.dumps({"source": "outfile", "text": config["report"].rstrip()}))
 """
 
 
@@ -151,6 +151,7 @@ class BuildRoundTests(PlanReviewFixture):
         constraints = " ".join(request["constraints"])
         self.assertIn("no rm, unlink or mv", constraints)
         self.assertIn("Read nothing the campaign's Exclusions", constraints)
+        self.assertIn("`CM only:` line is excluded for you too", request["context"])
 
     def test_a_dossier_whose_brief_is_missing_or_has_no_exclusions_is_refused(self) -> None:
         (self.dossier / "brief.md").write_text("# Brief\n\n## Budgets\n- x\n", encoding="utf-8")
@@ -212,9 +213,9 @@ class ReviewPlanLaunchTests(PlanReviewFixture):
             self.assertTrue((round_one / name).is_file(), name)
         self.assertEqual(json.loads((round_one / "status.json").read_text())["state"], "completed")
         steps = self.steps()
-        self.assertEqual([step["argv"][0] for step in steps], ["init", "launch", "wait", "status", "extract"])
+        self.assertEqual([step["argv"][0] for step in steps], ["init", "launch", "status", "wait", "status", "extract"])
         self.assertEqual({step["root"] for step in steps}, {str(round_one / "orchestrator")})
-        self.assertIn("3600", steps[2]["argv"])
+        self.assertIn("3600", steps[3]["argv"])
 
         (round_one / "dispositions.md").write_text("ROUND-ONE-DISPOSITIONS\n", encoding="utf-8")
         second = self.review()
@@ -272,6 +273,21 @@ class ReviewPlanLaunchTests(PlanReviewFixture):
 
         report = self.node_dir / "reviews" / "round-1" / "report.md"
         self.assertEqual(report.read_text(encoding="utf-8"), "I looked at it and it seems fine.\n")
+
+    def test_a_clean_result_from_a_run_that_did_not_complete_is_no_review(self) -> None:
+        # `wait` exits 0 for both states.
+        for state, message in (
+            ("stalled", "the delegate stalled .* cancelled; the report is at"),
+            ("cancelled", "state=cancelled, returncode=0.*the report is at"),
+        ):
+            with self.subTest(state):
+                self.log.unlink(missing_ok=True)
+                self.configure(report="RESULT: clean\nSECTION: FINDINGS\n- none\n", state=state)
+
+                with self.assertRaisesRegex(PmError, message):
+                    self.review()
+
+                self.assertEqual("cancel" in [step["argv"][0] for step in self.steps()], state == "stalled")
 
     def test_a_report_without_a_result_line_fails(self) -> None:
         for report in (

@@ -463,6 +463,7 @@ def delegate_status(entry: dict[str, Any]) -> dict[str, Any]:
         if contract_met is False:
             # A clean exit doesn't mean the declared output contract was met.
             state = "incomplete"
+            failure_class = harness_failure_class(output)
         elif contract_met is None:
             # With no SECTION: contract to check, a clean exit is still not a
             # success when it reported nothing, or only a harness's own notice
@@ -527,12 +528,12 @@ def primary_output_text(entry: dict[str, Any]) -> str:
     """The cheap, non-session text a completed delegate's output would live in."""
     outfile = Path(entry["outfile"])
     if outfile.exists():
-        text = outfile.read_text()
+        text = outfile.read_text(encoding="utf-8", errors="replace")
         if text.strip():
             return text
     errfile = Path(entry["errfile"])
     if errfile.exists():
-        return errfile.read_text()
+        return errfile.read_text(encoding="utf-8", errors="replace")
     return ""
 
 
@@ -589,7 +590,7 @@ def extract_best_result(entry: dict[str, Any]) -> dict[str, str]:
     status_payload = read_json(status_file) if status_file.exists() else {}
     outfile = Path(entry["outfile"])
     if outfile.exists() and outfile.stat().st_size > 0:
-        out_text = outfile.read_text()
+        out_text = outfile.read_text(encoding="utf-8", errors="replace")
         # Non-empty stdout that violates a declared contract falls through
         # to the session/errfile fallbacks below instead of short-circuiting here.
         if out_text.strip() and output_contract_met(out_text, entry) is not False:
@@ -622,7 +623,7 @@ def extract_best_result(entry: dict[str, Any]) -> dict[str, str]:
 
     errfile = Path(entry["errfile"])
     if errfile.exists() and errfile.stat().st_size > 0:
-        err_text = errfile.read_text()
+        err_text = errfile.read_text(encoding="utf-8", errors="replace")
         blocks = find_section_blocks(err_text)
         if blocks:
             return {

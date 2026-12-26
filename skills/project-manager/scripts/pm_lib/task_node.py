@@ -13,14 +13,13 @@ own: the task file says what it wants, the report is whatever came back, and
 judging it is the CM's (VISION principle 2). It succeeds only when the
 orchestrator records the delegate `completed` with an answer read from its
 standard output or its session record; everything else is an error, so a run
-that failed, timed out, stalled or came back empty can never read as a
-finished reading.
+that failed, timed out, stalled, was interrupted or came back empty can never
+read as a finished reading.
 """
 
 from __future__ import annotations
 
 import hashlib
-import re
 from pathlib import Path
 from typing import Sequence
 
@@ -38,10 +37,6 @@ _EXPECTED_OUTPUT = "What the TASK above asks for, in the form that task asks for
 # The `extract` sources that are answers. Any other, its stderr among them, is
 # not one: a warning or a progress log there is no reading.
 _ANSWER_SOURCES = frozenset({"outfile", "claude_session", "codex_session"})
-
-# The orchestrator's label shape allows only lowercase letters, digits and
-# hyphens in each part.
-_LABEL_UNSAFE_RE = re.compile(r"[^a-z0-9]+")
 
 
 def build_task_node(
@@ -63,7 +58,7 @@ def build_task_node(
     and the policy's `plan_path` names the file, which the orchestrator hashes
     at launch and compares.
     """
-    exclusions = plan_review._brief_exclusions(dossier, "a task node")
+    exclusions = plan_review.brief_exclusions(dossier, "a task node")
     task_path = task.expanduser().resolve()
     task_text, task_sha256 = _read_input(task_path, "task file")
     if not task_text.strip():
@@ -75,7 +70,7 @@ def build_task_node(
         blocks.append(_inline_block(f"{path} (SHA-256 {sha256})", text))
 
     tool, model, effort = seat
-    slug = _LABEL_UNSAFE_RE.sub("-", record.name.lower()).strip("-")
+    slug = plan_review.LABEL_UNSAFE_RE.sub("-", record.name.lower()).strip("-")
     label = "-".join(part for part in ("01", tool, slug, "task-node") if part)
     slice_id = f"{record.name}-task-node"
 
@@ -166,25 +161,12 @@ def run_task_node(
         timeout=timeout,
         prefix="task-node",
         where=where,
-        read_source=True,
     )
+    if run.cause:
+        raise PmError(f"{where}: {run.stopped(timeout)}{run.kept}")
     # `wait` gave up, and the delegate had finished by the time it was asked.
     if not run.finished and run.state == "completed":
         raise PmError(f"{where}: the delegate timed out after {timeout:g}s and then finished{run.kept}")
-    if run.cancel_failure:
-        raise PmError(
-            f"{where}: the delegate timed out after {timeout:g}s and cancelling it failed, so it may still be "
-            f"running ({run.cancel_failure}){run.kept}"
-        )
-    if run.cancelled:
-        raise PmError(f"{where}: the delegate timed out after {timeout:g}s and was cancelled{run.kept}")
-    # `wait` exits 0 for a `stalled` delegate and for a `cancelled` one that
-    # returned 0, so only the recorded state says whether a run finished.
-    if run.state == "stalled":
-        raise PmError(
-            f"{where}: the delegate did not complete (state=stalled): its wrapper died without recording an exit, "
-            f"so it may still be running{run.kept}"
-        )
     # The request declares no SECTION: contract, so the orchestrator calls a
     # clean exit `incomplete` only when it printed nothing.
     no_answer = run.source not in _ANSWER_SOURCES or not run.report_text.strip()
@@ -195,6 +177,8 @@ def run_task_node(
             f"{where}: the run is empty, nothing came on the delegate's standard output (state={run.state}); "
             f"what was recovered instead (source {run.source}) is at {run.report}"
         )
+    # `wait` exits 0 for a `cancelled` delegate that returned 0, so only the
+    # recorded state says whether a run finished.
     if run.state != "completed":
         outcome = "failed" if run.state == "failed" else "did not complete"
         raise PmError(f"{where}: the delegate {outcome} (state={run.state}, returncode={run.returncode}){run.kept}")

@@ -12,10 +12,11 @@ It decides nothing. The `RESULT:` line it prints is the reviewer's, quoted (less
 emphasis); the clean-or-revise reading, whether a finding is right, and the
 dispositions written for the next round are the CM's judgement (VISION
 principle 2). What it does check is the evidence shape it hands back: a round whose delegate
-failed, timed out, broke its `SECTION:` contract, or returned an empty report
-or one without exactly one `RESULT: clean` or `RESULT: revise` line before
-its first `SECTION:` is an error, so a broken round can never read as a
-review. A status sentence before it is tolerated.
+did not end `completed` (failed, timed out, stalled, interrupted or broke its
+`SECTION:` contract), or returned an empty report or one without exactly one
+`RESULT: clean` or `RESULT: revise` line before its first `SECTION:` is an
+error, so a broken round can never read as a review. A status sentence before
+it is tolerated.
 
 Every round is a fresh request rather than an orchestrator continuation: the
 prior report and dispositions travel inline in `context`, which needs no
@@ -27,18 +28,23 @@ repository, so the dossier git-ignores `nodes/*/reviews/*/orchestrator/`
 (`launch-child` refuses a node directory with untracked files).
 
 `task-node` (`task_node`) launches its delegate through this module's
-`run_delegate`, and gives it the Exclusions under the same wording
-(`exclusions_block`, `NO_DELETE_CONSTRAINT`, `READ_NOTHING_EXCLUDED`).
+`run_delegate`, which also stops a delegate that would otherwise run on
+(timed out, stalled, or the command interrupted), and gives it the Exclusions
+under the same wording (`exclusions_block`, `NO_DELETE_CONSTRAINT`, `READ_NOTHING_EXCLUDED`).
 """
 
 from __future__ import annotations
 
 import json
 import re
+import signal
 import subprocess
 import sys
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 from . import PmError
 from . import git_ops
@@ -77,7 +83,7 @@ _SECTION_RE = re.compile(r"^(?:#+\s*)?SECTION:")
 _EMPHASIS = str.maketrans("", "", "*_`")
 # The orchestrator's label shape allows only lowercase letters, digits and
 # hyphens in each part.
-_LABEL_UNSAFE_RE = re.compile(r"[^a-z0-9]+")
+LABEL_UNSAFE_RE = re.compile(r"[^a-z0-9]+")
 
 
 def _result_line(report: str) -> str:
@@ -139,14 +145,33 @@ class DelegateRun:
     returncode: int | None
     report: Path  # written only when something came back
     report_text: str
-    cancelled: bool  # `wait` gave up on a running delegate, which was then told to stop
+    source: str | None  # where `extract` read `report_text`; None when it read nothing
+    failure_class: str | None  # the orchestrator's reading of a harness notice, `limit` or `auth`
+    cause: str  # why the delegate was told to stop: "timeout", "stall" or "interruption"; "" when it was not
     cancel_failure: str  # why that cancel did not take; "" when it did, or none was needed
-    source: str | None  # where `extract` read `report_text`; None unless `read_source` got one
 
     @property
     def kept(self) -> str:
-        """The clause a failure message ends with, saying where what came back is."""
-        return f"; the report is at {self.report}" if self.report.exists() else "; no report came back"
+        """The clause a failure message ends with: any failure class, and where what came back is."""
+        classed = f"; failure_class={self.failure_class}" if self.failure_class else ""
+        return classed + (f"; the report is at {self.report}" if self.report.exists() else "; no report came back")
+
+    def stopped(self, timeout: float) -> str:
+        """Why the delegate was told to stop and how that went, for a run with a `cause`."""
+        what = {
+            "timeout": f"the delegate timed out after {timeout:g}s",
+            "stall": "the delegate stalled (its wrapper died without recording an exit)",
+            "interruption": "the command was interrupted",
+        }[self.cause]
+        if self.cancel_failure:
+            return f"{what} and cancelling it failed, so it may still be running ({self.cancel_failure})"
+        if self.cause == "timeout":
+            return f"{what} and was cancelled"
+        if self.cause == "stall":
+            return f"{what} and anything left of it was cancelled"
+        if self.state == "completed":
+            return f"{what}; the delegate had already finished"
+        return f"{what} and the delegate was cancelled"
 
 
 def next_round(node_dir: Path) -> int:
@@ -206,9 +231,9 @@ def build_round(
         if not required.is_file():
             raise PmError(f"the node directory has no {required.name}: {required}")
     plan_text = plan_path.read_text(encoding="utf-8")
-    exclusions = _brief_exclusions(dossier)
+    exclusions = brief_exclusions(dossier)
     tool, model, effort = seat
-    slug = _LABEL_UNSAFE_RE.sub("-", node.lower()).strip("-")
+    slug = LABEL_UNSAFE_RE.sub("-", node.lower()).strip("-")
     if not slug:
         raise PmError(f"node name {node!r} has no letter or digit to build an orchestrator label from")
     # Each round is its own run directory, so the label need only name the
@@ -295,13 +320,12 @@ def review_plan(
     """Run the next plan-review round of the node at `node` and record it.
 
     Fails closed on every step: a non-zero exit of any orchestrator step, a
-    `wait` that fails (the orchestrator fails it on `failed` and on
-    `incomplete`, a clean exit whose output never met the `SECTION:`
-    contract) or times out (the delegate is then cancelled), an empty report,
-    or one without exactly one `RESULT: clean` or `RESULT: revise` line
-    before its first `SECTION:`. Whatever came back is still written to
-    `report.md` first, so the CM can read it. The result is quoted, never
-    interpreted.
+    delegate that had to be stopped (`run_delegate`), a `wait` that fails, any
+    final state but `completed` (`wait` exits 0 for some that are not), an
+    empty report, or one without exactly one `RESULT: clean` or
+    `RESULT: revise` line before its first `SECTION:`. Whatever came back is
+    still written to `report.md` first, so the CM can read it. The result is
+    quoted, never interpreted.
     """
     node_dir = node.expanduser().resolve()
     if not node_dir.is_dir():
@@ -330,7 +354,9 @@ def review_plan(
         prefix="review-plan",
         where=where,
     )
-    if not run.finished:
+    if run.cause:
+        raise PmError(f"{where}: {run.stopped(timeout)}{run.kept}")
+    if not run.finished or run.state != "completed":
         raise PmError(
             f"{where}: the delegate did not finish cleanly (state={run.state}, returncode={run.returncode}){run.kept}"
         )
@@ -355,22 +381,27 @@ def run_delegate(
     timeout: float,
     prefix: str,
     where: str,
-    read_source: bool = False,
 ) -> DelegateRun:
     """Launch `request` under `policy` through the orchestrator and record it in `record`.
 
     Writes `delegate-policy.json` and `request.json` into the existing
-    directory `record`, then runs init, launch, wait, cancel (only when
-    `wait` left the delegate running), status and extract, with the
+    directory `record`, then runs init, launch, status, wait, cancel (only
+    when the delegate has to be stopped), status and extract, with the
     orchestrator's run state under `artifact_root`, and records `status.json`
-    and, when anything came back, `report.md` beside them. A failing init,
-    launch or status, and a failing extract after a clean wait, raise
-    PmError. A delegate that failed, timed out or reported nothing does not:
-    what happened is returned for the caller to judge and word. With
-    `read_source`, the report is read through `extract --json` and the result
-    says which of the delegate's outputs it came from, and a failing extract
-    raises only for a delegate also recorded `completed`, since a `stalled`
-    or `cancelled` one can end a clean wait with no output at all.
+    and, when anything came back, `report.md` beside them. `status.json` is
+    written straight after the launch too, so that a record whose command was
+    killed outright still names the delegate's label, pid and output file.
+
+    The delegate runs detached, so it is cancelled when `wait` gave up on it
+    (`timeout`), when it is `stalled` (its wrapper died, and it may still be
+    running) and when the command is told to stop between the launch and the
+    end of the wait (`_interruptions`).
+
+    A failing init, launch or status, and a failing extract of a `completed`
+    delegate, raise PmError; so does an interruption that took the launch step
+    down with it. A delegate that failed, was stopped or reported nothing does
+    not: what happened is returned for the caller to judge and word. Any other
+    state can end with no output at all, which `extract` reports as an error.
     """
     policy_file = record / POLICY_FILE
     request_file = record / "request.json"
@@ -380,73 +411,138 @@ def run_delegate(
     label = request["label"]
     env = {**sessions.seat_environ(), _ARTIFACT_ROOT_ENV: str(artifact_root)}
 
-    def step(name: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-        completed = subprocess.run(
+    def step(name: str, *args: str, check: bool = True, started=None) -> subprocess.CompletedProcess:
+        # A session of its own: a signal sent to this command's process group
+        # must not take down the launch or the cancel that deals with it.
+        with subprocess.Popen(
             [sys.executable, str(_DELEGATE_JOBS), name, *args],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             env=env,
             cwd=record,
-        )
+            start_new_session=True,
+        ) as process:
+            if started:
+                started(process)
+            stdout, stderr = process.communicate()
+        completed = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
         if check and completed.returncode != 0:
-            raise PmError(f"{where}: delegate_jobs.py {name} exited {completed.returncode}: {_tail(completed)}")
+            raise PmError(f"{where}: {_step_failure(name, completed)}")
         return completed
+
+    def record_status() -> dict:
+        status = _status(step, run_dir, label)
+        # The composed command carries the whole rendered prompt (tens of
+        # kilobytes); the request is recorded beside it and the orchestrator's
+        # run directory keeps the command, so the status record omits it.
+        recorded = {key: value for key, value in status.items() if key != "command"}
+        (record / "status.json").write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return status
 
     run_lines = step("init", "--prefix", prefix).stdout.strip().splitlines()
     if not run_lines:
         raise PmError(f"{where}: delegate_jobs.py init printed no run directory")
     run_dir = run_lines[-1]
-    step("launch", "--run-dir", run_dir, "--policy", str(policy_file), "--request", str(request_file))
-    waited = step("wait", "--run-dir", run_dir, "--label", label, "--timeout", f"{timeout:g}", check=False)
-    status = _status(step, run_dir, label)
-    cancelled = waited.returncode != 0 and bool(status.get("running"))
-    cancel_failure = ""
-    if cancelled:
-        # Timed out: a wait that gave up must not leave a delegate running.
-        cancel = step("cancel", "--run-dir", run_dir, "--label", label, check=False)
-        status = _status(step, run_dir, label)
-        if cancel.returncode != 0:
-            cancel_failure = f"delegate_jobs.py cancel exited {cancel.returncode}: {_tail(cancel)}"
-        elif status.get("running"):
-            cancel_failure = "it is still running after delegate_jobs.py cancel"
-    # The composed command carries the whole rendered prompt (tens of
-    # kilobytes); the request is recorded beside it and the orchestrator's run
-    # directory keeps the command, so the status record omits it.
-    recorded = {key: value for key, value in status.items() if key != "command"}
-    (record / "status.json").write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    selected = ("--run-dir", run_dir, "--label", label)
 
-    # A failed delegate may have no output at all, which `extract` reports as
-    # an error; that is the wait failure, not an extract failure.
-    extracted = step(
-        "extract",
-        "--run-dir",
-        run_dir,
-        "--label",
-        label,
-        *(("--json",) if read_source else ()),
-        check=waited.returncode == 0 and (not read_source or status.get("state") == "completed"),
-    )
-    report_text = extracted.stdout if extracted.returncode == 0 else ""
-    source = None
-    if read_source and extracted.returncode == 0:
-        try:
-            result = json.loads(extracted.stdout)
-            report_text, source = result["text"], result["source"]
-        except (ValueError, TypeError, KeyError):
-            raise PmError(f"{where}: delegate_jobs.py extract gave no readable result: {_tail(extracted)}") from None
-    report = record / "report.md"
-    if report_text.strip():
-        report.write_text(report_text.rstrip() + "\n", encoding="utf-8")
+    with _interruptions() as interruption:
+        launch = ("--run-dir", run_dir, "--policy", str(policy_file), "--request", str(request_file))
+        launched = step("launch", *launch, check=False)
+        if launched.returncode != 0:
+            failure = _step_failure("launch", launched)
+            if not interruption.received:
+                raise PmError(f"{where}: {failure}")
+            # The interruption reached the launch step itself: stop whatever it got as far as starting.
+            cancel = step("cancel", *selected, check=False)
+            outcome = "" if cancel.returncode == 0 else f"; {_step_failure('cancel', cancel)}"
+            raise PmError(f"{where}: the command was interrupted during the launch: {failure}{outcome}")
+        record_status()
+        waited = step("wait", *selected, "--timeout", f"{timeout:g}", check=False, started=interruption.watch)
+        interrupted = interruption.received
+        status = record_status()
+        if interrupted:
+            cause = "interruption"
+        elif status.get("state") == "stalled":
+            cause = "stall"
+        elif waited.returncode != 0 and status.get("running"):
+            cause = "timeout"
+        else:
+            cause = ""
+        cancel_failure = ""
+        if cause:
+            cancel = step("cancel", *selected, check=False)
+            status = record_status()
+            if cancel.returncode != 0:
+                cancel_failure = _step_failure("cancel", cancel)
+            elif status.get("running"):
+                cancel_failure = "it is still running after delegate_jobs.py cancel"
+
+        extracted = step("extract", *selected, "--json", check=status.get("state") == "completed")
+        report_text, source = "", None
+        if extracted.returncode == 0:
+            try:
+                result = json.loads(extracted.stdout)
+                report_text, source = result["text"], result["source"]
+            except (ValueError, TypeError, KeyError):
+                raise PmError(
+                    f"{where}: delegate_jobs.py extract gave no readable result: {_tail(extracted)}"
+                ) from None
+        report = record / "report.md"
+        if report_text.strip():
+            report.write_text(report_text.rstrip() + "\n", encoding="utf-8")
     return DelegateRun(
         finished=waited.returncode == 0,
         state=status.get("state"),
         returncode=status.get("returncode"),
         report=report,
         report_text=report_text,
-        cancelled=cancelled,
-        cancel_failure=cancel_failure,
         source=source,
+        failure_class=status.get("failure_class"),
+        cause=cause,
+        cancel_failure=cancel_failure,
     )
+
+
+class _Interruption:
+    """Whether the command has been told to stop, and the `wait` step to end when it is."""
+
+    def __init__(self) -> None:
+        self.received = False
+        self._waiting: subprocess.Popen | None = None
+
+    def __call__(self, signum, frame) -> None:
+        self.received = True
+        self._end_wait()
+
+    def watch(self, waiting: subprocess.Popen) -> None:
+        self._waiting = waiting
+        self._end_wait()
+
+    def _end_wait(self) -> None:
+        if self.received and self._waiting is not None:
+            self._waiting.kill()
+
+
+@contextmanager
+def _interruptions() -> Iterator[_Interruption]:
+    """Note SIGINT, SIGTERM and SIGHUP while the block runs, instead of dying of them.
+
+    A signal ignored on entry (as under nohup) stays ignored, the previous
+    handlers come back on leaving, and outside the main thread, where handlers
+    cannot be set, nothing is changed.
+    """
+    interruption = _Interruption()
+    previous = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(signum) not in (signal.SIG_IGN, None):
+                    previous[signum] = signal.signal(signum, interruption)
+        yield interruption
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 def _status(step, run_dir: str, label: str) -> dict:
@@ -462,11 +558,12 @@ def exclusions_block(exclusions: str) -> str:
     """The brief's Exclusions text as written, under the wording a delegate's context opens with."""
     return (
         "THE CAMPAIGN'S EXCLUSIONS (brief.md, copied as written; they bind you: read nothing they name, by any "
-        "route, a filesystem search or git history included):\n\n" + exclusions
+        "route, a filesystem search or git history included). A path on their `CM only:` line is excluded for you "
+        "too: that exception is the Campaign Manager's alone.\n\n" + exclusions
     )
 
 
-def _brief_exclusions(dossier: Path, carrier: str = "a plan review") -> str:
+def brief_exclusions(dossier: Path, carrier: str = "a plan review") -> str:
     """The dossier brief's `## Exclusions` text, which every delegate's context opens with.
 
     Fails closed: a dossier with no brief, or a brief with no such section, is refused, since a
@@ -539,6 +636,10 @@ def _block(title: str, text: str) -> str:
 
 def _read_optional(path: Path) -> str | None:
     return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def _step_failure(name: str, completed: subprocess.CompletedProcess) -> str:
+    return f"delegate_jobs.py {name} exited {completed.returncode}: {_tail(completed)}"
 
 
 def _tail(completed: subprocess.CompletedProcess) -> str:

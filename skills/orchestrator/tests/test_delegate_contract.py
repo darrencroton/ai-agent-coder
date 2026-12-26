@@ -1730,6 +1730,14 @@ class DelegateContractTests(unittest.TestCase):
                 self.assertEqual(status["state"], "failed")
                 self.assertEqual(status["failure_class"], expected)
 
+    def test_an_unmet_section_contract_still_names_a_harness_limit(self):
+        entry = self._contract_entry(
+            "07-opencode-review", expected_output="SECTION: FINDINGS.", out_text="You've hit your usage limit.\n"
+        )
+        with mock.patch.object(delegate_jobs, "process_running", return_value=False):
+            status = delegate_jobs.delegate_status(entry)
+        self.assertEqual((status["state"], status["failure_class"]), ("incomplete", "limit"))
+
     def test_delegate_status_never_reads_a_long_report_about_logins_as_a_harness_failure(self):
         report = "RESULT: pass\n" + "The login handler rejects an expired OAuth token with a 401. " * 30
         entry = self._contract_entry(
@@ -1820,6 +1828,15 @@ class DelegateContractTests(unittest.TestCase):
         result = delegate_jobs.extract_best_result(entry)
         self.assertEqual(result["source"], "errfile_sections")
         self.assertIn("SECTION: VERDICT", result["text"])
+
+    def test_output_cut_inside_a_character_is_still_read(self):
+        entry = self._contract_entry("07-opencode-review", expected_output="A short answer.", out_text="")
+        Path(entry["outfile"]).write_bytes("A partial report: \u00e9".encode()[:-1])
+        with mock.patch.object(delegate_jobs, "process_running", return_value=False):
+            status = delegate_jobs.delegate_status(entry)
+
+        self.assertEqual(status["state"], "completed")
+        self.assertEqual(delegate_jobs.extract_best_result(entry)["text"], "A partial report: \ufffd")
 
     def test_continuation_accepts_incomplete_terminal_parent(self):
         entry = self._contract_entry(
