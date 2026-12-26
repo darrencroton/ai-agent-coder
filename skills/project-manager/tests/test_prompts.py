@@ -294,6 +294,25 @@ class TestRenderDeveloperPrompt(unittest.TestCase):
             without_grant,
         )
 
+    def test_exclusions_render_as_plain_text_or_the_literal_none(self) -> None:
+        text = "- product: docs/dev\n- `{home}/{{notes}}` and a lone }\n[sandboxed]\n- no `rm`"
+        for rendered in self._render_both(exclusions=text):
+            self.assertIn(f"binds you in the same way:\n{text}\n\nWorkflow:", rendered)
+        for rendered in self._render_both():
+            self.assertIn("binds you in the same way:\nnone\n\nWorkflow:", rendered)
+
+    def test_both_templates_bind_the_seat_to_the_exclusions_by_any_route(self) -> None:
+        for path in (prompts._DEFAULT_REFERENCE_PATH, prompts._DEFAULT_REVIEWER_REFERENCE_PATH):
+            template = prompts.load_template(path)
+            for phrase in (
+                "They bind you",
+                "by any route, a filesystem search, another checkout and git history included",
+                "A path on their `CM only:` line is excluded for you too",
+                "{exclusions}",
+            ):
+                with self.subTest(template=path.name, phrase=phrase):
+                    self.assertIn(phrase, template)
+
     def _render_both(self, **kwargs) -> tuple[str, str]:
         paths = dict(
             plan_path=Path("/repo/plan.md"),

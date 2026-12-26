@@ -2296,8 +2296,9 @@ def ledger_dir_refusals(ledger_dir: Path, campaign_dirs: dict[str, Path | None])
 def brief_exclusions_text(text: str) -> str | None:
     """The body of a brief's `## Exclusions` section as written, trimmed; None when it has none.
 
-    What a seat is told to read nothing of: `review-plan` puts it at the top of every plan
-    reviewer's context, and a Campaign Manager's own task-node helper is to do the same.
+    What every seat is bound by: `review-plan` puts it at the top of every plan reviewer's
+    context, `launch-child` hands it to the child, whose `init` freezes it for its Developer and
+    reviewer prompts, and a Campaign Manager's own task-node helper is to do the same.
     """
     match = _EXCLUSIONS_SECTION.search(text)
     return match.group(1).strip() if match is not None else None

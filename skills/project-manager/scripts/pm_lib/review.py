@@ -608,6 +608,7 @@ class _Pinned:
     plan_slice: plan_mod.PlanSlice
     plan_path: str
     commissioned_grants: list[dict[str, Any]]
+    exclusions: str | None
     drift_record: tuple[dict[str, Any], str] | None
     origin_event: dict[str, Any]
     sandboxed: bool
@@ -661,6 +662,7 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
         drift_audit_report=drift_record[1] if drift_record else None,
         pm_adjudications=pinned.pm_adjudications,
         pm_surface_grants=pinned.commissioned_grants,
+        exclusions=pinned.exclusions,
         skill_name=skill,
         repo=str(repo),
         slice_id=slice_id,
@@ -1165,6 +1167,7 @@ def run_review(
         plan_slice=plan_slice,
         plan_path=str(state["plan"]["path"]),
         commissioned_grants=commissioned_grants,
+        exclusions=slice_ops.frozen_exclusions(state),
         drift_record=(
             None
             if skill == "drift-audit"

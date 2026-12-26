@@ -118,6 +118,19 @@ class TestCreateRunRoundTrip(PmTestCase):
         loaded = state_mod.load_state(run_dir, token)
         self.assertEqual(loaded["run_id"], state["run_id"])
 
+    def test_the_exclusions_block_is_stored_under_the_mac_and_null_when_not_given(self) -> None:
+        plan_path = self.write_plan()
+        _state, token, run_dir = self.make_run(plan_path=plan_path)
+        self.assertIsNone(state_mod.load_state(run_dir, token)["exclusions"])
+
+        block = {"text": "- product: docs/dev", "sha256": "0" * 64}
+        _state, token, run_dir = self.make_run(plan_path=plan_path, exclusions=block)
+        self.assertEqual(state_mod.load_state(run_dir, token)["exclusions"], block)
+        run_json = run_dir / "run.json"
+        run_json.write_text(run_json.read_text(encoding="utf-8").replace("docs/dev", "docs/new"), encoding="utf-8")
+        with self.assertRaises(IntegrityError):
+            state_mod.load_state(run_dir, token)
+
     def test_slice_entries_accept_attested_status_at_creation(self) -> None:
         plan_path = self.write_plan(slices=[{}, {}])
         state, _token, _run_dir = self.make_run(plan_path=plan_path, slice_statuses={"Slice 1": "attested"})

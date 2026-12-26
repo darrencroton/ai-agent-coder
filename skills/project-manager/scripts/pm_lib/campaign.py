@@ -11,7 +11,7 @@ Everything a command needs to find the child again lives in the launch
 manifest, `<worktree>/.pm/campaign/child.json`, which `launch_child` writes
 the moment the session exists. The child's own channels sit beside it: the
 CM question file and its numbered answers, the completion file, the pane
-captures and the launcher copy.
+captures, the launcher copy and the brief's Exclusions text.
 
 Each command points `PM_TMUX_SOCKET` at the child's socket for its own
 `sessions` calls (which read it through `sessions.tmux_argv`) and restores
@@ -313,8 +313,10 @@ class _ChildLaunch:
     # The launcher's directory and the dossier HEAD, when it lies in a repository.
     node_dir: Path | None = None
     dossier_commit: str | None = None
-    # The brief's `product:` exclusions (`sandbox.brief_product_exclusions`).
+    # The brief's `product:` exclusions (`sandbox.brief_product_exclusions`), and
+    # its whole Exclusions text for the child's seats (`none` under no brief).
     exclusions: list[str] = field(default_factory=list)
+    exclusions_text: str = "none"
     # The campaign's ledger directory the child writes (`--ledger-dir`),
     # resolved, with its identity and the campaign directories it was checked
     # against (`_recheck_ledger_dir`); the budget lines this launch prints and
@@ -363,7 +365,9 @@ def launch_child(
     `git worktree add -b <branch> <worktree> <base commit>`, `/HANDOFF.md` in
     the git exclude file the worktree reads (verified with `git
     check-ignore`), the self-ignoring `.pm/.gitignore`, `.pm/campaign/` and
-    a byte copy of the prompt file as `launcher.md`; then, when the
+    a byte copy of the prompt file as `launcher.md`, with the brief's
+    `## Exclusions` text beside it as `exclusions.md` (the literal `none`
+    under no brief), which the child's `init` freezes; then, when the
     launcher's dossier brief names `product:` exclusions, a sparse checkout
     that removes them from the worktree (`apply_exclusions`); then `setup`,
     when given, runs as `sh` on the bytes read and hashed at the check (see
@@ -399,7 +403,8 @@ def launch_child(
     that directory alone, its reads of the shared ledger directories denied;
     another campaign's own directory elsewhere stays the owner's `denyRead`
     entry. Without a brief, `ledger_dir`, `host` and `budget_raise` are
-    refused. The brief's
+    refused. The brief must have a `## Exclusions` section that is not empty
+    (`- none` will do), since every seat's prompt carries it. The brief's
     `- Plan-node budgets:` line, with the node branches launched, gives the
     `budget:` lines in the outcome (`budget.launch_budget`); a launch that
     would pass a limit is refused unless `budget_raise` names the owner's
@@ -558,6 +563,7 @@ def _check_launch_preconditions(
     ledger_identity: tuple[int, int] | None = None
     ledger_campaign_dirs: dict[str, Path] = {}
     exclusions: list[str] = []
+    exclusions_text: str | None = "none"
     budget = budget_mod.LaunchBudget()
     if brief is not None:
         try:
@@ -566,10 +572,16 @@ def _check_launch_preconditions(
             setup_pin = sandbox_mod.brief_setup_pin(brief_text)
             brief_ledger = sandbox_mod.brief_ledger_dir(brief_text, host)
             exclusions = sandbox_mod.brief_product_exclusions(brief_text)
+            exclusions_text = sandbox_mod.brief_exclusions_text(brief_text)
         except (OSError, UnicodeDecodeError) as exc:
             raise PmError(f"the launcher's dossier brief could not be read: {brief} ({exc})") from exc
         except PmError as exc:
             raise PmError(f"{exc} (in {brief})") from exc
+    if not exclusions_text:
+        raise PmError(
+            f"the launcher's dossier brief {brief} has no ## Exclusions section, or an empty one; every seat's prompt "
+            "carries it, so a brief that excludes nothing says `- none`"
+        )
     node_dir, dossier_commit = _committed_node_dir(prompt_file)
     if setup_pin is not None:
         if setup is None:
@@ -733,6 +745,7 @@ def _check_launch_preconditions(
         node_dir=node_dir,
         dossier_commit=dossier_commit,
         exclusions=exclusions,
+        exclusions_text=exclusions_text,
         ledger_dir=ledger_dir,
         ledger_identity=ledger_identity,
         ledger_campaign_dirs=ledger_campaign_dirs,
@@ -855,6 +868,7 @@ def _create_node_worktree(launch: _ChildLaunch) -> Path:
         _exclude_handoff(worktree)
         slice_ops.write_pm_gitignore(worktree)
         pm_paths.write_pm_bytes(worktree, launcher, launch.prompt_bytes)
+        pm_paths.write_pm_text(worktree, slice_ops.campaign_exclusions_path(worktree), launch.exclusions_text)
     except (OSError, PmError) as exc:
         raise PmError(f"child setup failed ({exc}); {_left_behind(branch, worktree)}") from exc
     return launcher

@@ -39,6 +39,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from pm_test_helpers import (
+    HOSTILE_EXCLUSIONS,
     SANDBOX_TEST_SOCKET_PREFIX,
     PmTestCase,
     minimal_base_policy,
@@ -553,6 +554,15 @@ class TestRenderReviewerPrompt(unittest.TestCase):
                     with self.assertRaises(PmError) as ctx:
                         self._render(reference_path=reference, sandboxed=True)
                     self.assertIn("an empty or no [sandboxed] paragraph", str(ctx.exception))
+
+    def test_exclusions_render_as_plain_text_or_the_literal_none(self) -> None:
+        for sandboxed in (False, True):
+            with self.subTest(sandboxed=sandboxed):
+                rendered = self._render(exclusions=HOSTILE_EXCLUSIONS, sandboxed=sandboxed)
+                self.assertIn(f"binds you in the same way:\n{HOSTILE_EXCLUSIONS}\n\nDeveloper's validation", rendered)
+                self.assertIn(
+                    "binds you in the same way:\nnone\n\nDeveloper's validation", self._render(sandboxed=sandboxed)
+                )
 
     def test_absent_adjudications_render_as_the_literal_none(self) -> None:
         rendered = self._render()
@@ -1544,6 +1554,38 @@ class TestReviewThreadsSurfaceGrants(ReviewCommandTestCase):
             "b.py — granted 2026-01-01T00:00:00Z: Investigation shows b.py is needed too.",
             prompt_path.read_text(encoding="utf-8"),
         )
+
+
+class TestReviewRendersTheFrozenExclusions(ReviewCommandTestCase):
+    def _review_prompt(self, exclusions: dict[str, str] | None, *, keep_key: bool = True) -> str:
+        """The prompt of a review of a run whose state holds `exclusions`, or, without `keep_key`, no such key."""
+        token, before_head, run_dir = self._init_and_advance()
+        state = state_mod.load_state(run_dir, token)
+        state["exclusions"] = exclusions
+        if not keep_key:
+            del state["exclusions"]
+        self.set_current_slice(state, token, run_dir, slice_id="Slice 1", before_head=before_head, reviewer_pids=[])
+        self._advance_head()
+        # The child-writable file says something else: only run state may be rendered.
+        campaign_dir = self.repo / ".pm" / "campaign"
+        campaign_dir.mkdir(parents=True)
+        (campaign_dir / "exclusions.md").write_text("- changed after init", encoding="utf-8")
+        fake = _write_fake_reviewer(self.repo.parent / "fake_reviewer.sh", 'echo "report"\nexit 0')
+        code, _out, err = self.run_cli_in_repo(
+            ["review", "--slice", "Slice 1", "--skill", "code-review", "--tool", "faketool"]
+            + ["--reviewer-command", str(fake), "--token", token]
+        )
+        self.assertEqual(code, 0, err)
+        prompt = run_dir / "slices" / "slice-001" / "review-1-code-review-faketool-prompt.md"
+        return prompt.read_text(encoding="utf-8")
+
+    def test_the_prompt_carries_the_run_states_text_and_not_the_files(self) -> None:
+        prompt = self._review_prompt({"text": HOSTILE_EXCLUSIONS, "sha256": "0" * 64})
+        self.assertIn(f"binds you in the same way:\n{HOSTILE_EXCLUSIONS}\n\n", prompt)
+        self.assertNotIn("changed after init", prompt)
+
+    def test_a_run_from_before_the_key_renders_none(self) -> None:
+        self.assertIn("binds you in the same way:\nnone\n\n", self._review_prompt(None, keep_key=False))
 
 
 class TestReviewRefusals(ReviewCommandTestCase):

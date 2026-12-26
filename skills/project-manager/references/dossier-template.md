@@ -93,7 +93,10 @@ nodes/*/reviews/*/orchestrator/
 - product: <path in the product repository no seat may read; launch-child removes it from every node worktree by sparse checkout and the sandbox denies it at any depth>
 - <any other path no seat may read>
 - CM only: <paths the Campaign Manager alone may read, or none; every other seat is excluded from them>
+- <the owner's choice, or omit this line: no seat deletes a file (no rm, git clean or move to /dev/null); a file that must go is moved aside>
 ```
+
+`## Exclusions` is required: `launch-child` refuses a brief without it or with nothing in it, so a brief that excludes nothing says `- none`. Its whole text, as written, reaches every seat's prompt ([campaign-mode.md](campaign-mode.md) *The loop and its rules*), so a rule every seat must follow, like the no-delete bullet, belongs there. That bullet is a prompt rule: nothing detects or blocks a deletion.
 
 The `- Plan-node budgets:` line is the one `launch-child` reads, so it holds only `name number` entries separated by `;`: `campaign` is the campaign-wide limit of plan nodes (change and evidence nodes, counted from the node branches launched), and a target name is the first word of the `Target` cell of its nodes' rows in `work.md`; the lines beside it say what each limit counts, and each launch prints where it stands ([campaign-mode.md](campaign-mode.md) *The loop and its rules*, *Budgets*). Every branch under `campaign/<id>/` counts as a plan node, so the integration branch and any other branch the campaign keeps go elsewhere (`campaign-preflight` fails an integration branch there).
 

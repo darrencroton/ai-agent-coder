@@ -240,6 +240,12 @@ def minimal_base_policy() -> dict:
     }
 
 
+# An Exclusions text whose braces and marker lines a prompt render must carry as plain text.
+HOSTILE_EXCLUSIONS = (
+    "- product: docs/dev\n- `{home}/{{notes}}` and a lone }\n[sandboxed]\n- CM only: ~/private\n- no `rm`"
+)
+
+
 def write_base_policy(path: Path, policy: dict | None = None, *, readable: Path | None = None) -> Path:
     """Write `policy` (default `minimal_base_policy()`) as JSON at `path`.
 
@@ -783,6 +789,7 @@ class PmTestCase(PlanTestCase):
         policy: dict | None = None,
         slice_statuses: dict[str, str] | None = None,
         run_id: str | None = None,
+        exclusions: dict | None = None,
     ):
         """Parse `plan_path` and create a run via state.create_run.
 
@@ -817,6 +824,7 @@ class PmTestCase(PlanTestCase):
             policy=policy if policy is not None else {"max_attempts": 3},
             slices=entries,
             run_id=run_id,
+            exclusions=exclusions,
         )
 
     def set_current_slice(

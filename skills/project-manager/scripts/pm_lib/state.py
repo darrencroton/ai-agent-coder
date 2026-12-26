@@ -235,12 +235,15 @@ def create_run(
     run_id: str | None = None,
     run_tag: str | None = None,
     pm_model: str | None = None,
+    exclusions: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], str, Path]:
     """Mint a token, build the lite-2 state dict, create the run dir, write it.
 
     `slices` is the pre-built slice-entry list; the caller derives each
     entry's status (None for pending, "attested" for operator-attested prior
-    completion) and risk fields from the parsed plan.
+    completion) and risk fields from the parsed plan. `exclusions` is a
+    campaign child's frozen Exclusions (`text` and its `sha256`), None for a
+    run outside a campaign.
     """
     root = state_root(repo)
     if run_id is None:
@@ -267,6 +270,7 @@ def create_run(
         "harness": harness,
         "reviewer": reviewer,
         "policy": policy,
+        "exclusions": exclusions,
         "auth": {"token_sha256": token_sha256(token)},
         "current_slice": None,
         "slices": slices,

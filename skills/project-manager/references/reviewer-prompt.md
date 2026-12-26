@@ -9,7 +9,8 @@ PM commissions every independent review itself, after implementation, against a 
 > literal `none`; `{pm_surface_grants}` is a bulleted list of PM's recorded
 > surface grants for this slice or the literal `none`; `{validation_plan}`
 > is the slice's Validation Plan section (the literal `none` if the plan has
-> none) and `{validation_record}` is the Developer's `validation.md`,
+> none), `{exclusions}` is the text `init` froze from the campaign's brief (the
+> literal `none` outside a campaign) and `{validation_record}` is the Developer's `validation.md`,
 > truncated if very long, or the literal `none` when absent; all wording
 > stays in this file, including the authorization statement, so no
 > reviewer-facing prose lives in `prompts.py`.
@@ -49,6 +50,9 @@ Frozen contract the change must satisfy:
 {risk_flags}
 - Validation plan (what the plan says the Developer must run, and how it is checked):
 {validation_plan}
+
+Exclusions (from the campaign's brief, as its owner wrote them; the literal `none` if there are none). They bind you as well as the Developer, whether or not the contract above mentions them. Read nothing they name, by any route, a filesystem search, another checkout and git history included. A path on their `CM only:` line is excluded for you too: that exception is the Campaign Manager's alone. Any other rule among them, such as one against deleting files, binds you in the same way:
+{exclusions}
 
 Developer's validation record (validation.md, written by the Developer; evidence pointers, not a verdict) — the literal `none` if the Developer wrote none. It is not part of the frozen contract: check what it claims against the pinned diff and the repository instead of taking it as established:
 {validation_record}

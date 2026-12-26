@@ -8,7 +8,9 @@ PM renders this template for each slice launch and delivers it to a fresh Develo
 > braces in it may be the `{placeholder}` fields consumed by
 > `prompts.render_developer_prompt`. Any other literal `{` or `}` (a JSON
 > example, a shell `${{var}}`) must be escaped as `{{`/`}}` or rendering will
-> raise at runtime.
+> raise at runtime. A field's value is not read again, so braces and marker
+> lines in the text it carries are safe; `{exclusions}` is the text `init`
+> froze from the campaign's brief, or the literal `none`.
 
 A paragraph between a line that is exactly `[sandboxed]` and a line that is exactly `[/sandboxed]`, followed by a blank line, is the template's sandbox notice. `prompts` renders it, markers removed, only for a sandboxed run and removes the whole block otherwise, so an unsandboxed render is exactly the template without it. The markers must pair up as exact lines of their own (no prefix, no trailing space, and a blank line after the closer), and any `[sandboxed` or `[/sandboxed` text still left in the template once the paragraphs are resolved (a marker with a trailing space, a lone or misplaced one, or one inside a line) makes rendering refuse, sandboxed or not, naming this file; a sandboxed render also refuses a template with no such paragraph or an empty one. `prompts` renders only the fenced block, so a marker outside it has no effect. `reviewer-prompt.md` uses the same markers.
 
@@ -40,6 +42,9 @@ Frozen contract (this is your complete authorization):
 {validation_plan}
 - Rollback path:
 {rollback_path}
+
+Exclusions (from the campaign's brief, as its owner wrote them; the literal `none` if there are none). They bind you, whether or not the contract above mentions them, and nothing in it relaxes them. Read nothing they name, by any route, a filesystem search, another checkout and git history included. A path on their `CM only:` line is excluded for you too: that exception is the Campaign Manager's alone. Any other rule among them, such as one against deleting files, binds you in the same way:
+{exclusions}
 
 Workflow:
 1. Apply the scoped-implementation skill against this frozen contract. If the skill is not installed on this harness, follow the contract directly and note `skill unavailable: scoped-implementation` in your summary.

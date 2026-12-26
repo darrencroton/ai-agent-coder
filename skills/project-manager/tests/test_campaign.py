@@ -48,11 +48,13 @@ if str(_SCRIPTS_DIR) not in sys.path:
 # Imported for its side effect as much as its helpers: pm_test_helpers pins
 # PM_TMUX_SOCKET, which every command here must leave exactly as it found it.
 from pm_test_helpers import (
+    HOSTILE_EXCLUSIONS,
     SANDBOX_TEST_SOCKET_PREFIX,
     TEST_TMUX_SOCKET,
     PmTestCase,
     make_linked_worktree,
     minimal_base_policy,
+    parse_init_output,
     register_sandbox_socket,
     requires_srt,
     sandbox_probe_child_script,
@@ -1032,6 +1034,7 @@ class TestChildLifecycle(CampaignTestCase):
         manifest = json.loads((directory / "child.json").read_text(encoding="utf-8"))
         self.assertEqual(set(manifest), {*campaign._MANIFEST_FIELDS, "dossier_commit", "node_dir", "exclusions"})
         self.assertEqual(manifest["exclusions"], [], "no brief, so nothing is excluded")
+        self.assertEqual((directory / "exclusions.md").read_text(encoding="utf-8"), "none")
         # The launcher sits in no git repository: nothing is refused and both are null.
         self.assertIsNone(manifest["dossier_commit"])
         self.assertIsNone(manifest["node_dir"])
@@ -1300,12 +1303,13 @@ class SandboxLaunchTestCase(CampaignTestCase):
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "dossier"], check=True)
         return subprocess.run([*git, "rev-parse", "HEAD"], check=True, text=True, capture_output=True).stdout.strip()
 
-    def write_brief(self, section: str | None) -> Path:
-        """`brief.md` in the dossier, with `section` as its `## Sandbox` body (none when None)."""
+    def write_brief(self, section: str | None, *, exclusions: str = "- none") -> Path:
+        """`brief.md` in the dossier, with `section` as its `## Sandbox` body (none when None) and
+        `exclusions` as its `## Exclusions` body."""
         text = f"# Brief: t\n\n{self.ledger_section}\n## Worktree setup\n- none\n"
         if section is not None:
             text += f"\n## Sandbox\n{section}\n"
-        text += "\n## Budgets\n- max_parallel: 1\n"
+        text += f"\n## Exclusions\n{exclusions}\n\n## Budgets\n- max_parallel: 1\n"
         path = self.dossier / "brief.md"
         path.write_text(text, encoding="utf-8")
         return path
@@ -1423,7 +1427,7 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
     def write_campaign_brief(self, *, setup: str = "- none", ledger: str | None = None, budgets: str = "") -> Path:
         ledger = self.ledger_section if ledger is None else ledger
         text = f"# Brief: t\n\n{ledger}\n## Worktree setup\n{setup}\n"
-        text += f"\n## Budgets\n{budgets}- max_parallel: 1\n"
+        text += f"\n## Exclusions\n- none\n\n## Budgets\n{budgets}- max_parallel: 1\n"
         path = self.dossier / "brief.md"
         path.write_text(text, encoding="utf-8")
         return path
@@ -1718,6 +1722,45 @@ class TestLaunchChildProductExclusions(SandboxLaunchTestCase):
         self.assertFalse(campaign.manifest_path(self.worktree).exists(), "no session, so no manifest")
 
 
+class TestLaunchChildExclusionsText(SandboxLaunchTestCase):
+    """The brief's whole `## Exclusions` text goes to the node worktree, whose `init` freezes it."""
+
+    def test_a_brief_with_no_exclusions_section_or_an_empty_one_is_refused_creating_nothing(self) -> None:
+        brief = self.write_brief(None, exclusions="")
+        empty = brief.read_text(encoding="utf-8")
+        for text in (empty, empty.replace("## Exclusions\n", "")):
+            with self.subTest(section="## Exclusions" in text):
+                brief.write_text(text, encoding="utf-8")
+                branches, worktrees = self.branches(), self.worktrees()
+                code, out, err = self.run_cli(self.launch_argv(self.harness))
+                self.assertEqual(code, 2, out + err)
+                self.assertIn(f"{brief.resolve()} has no ## Exclusions section, or an empty one", err)
+                self.assertEqual((self.branches(), self.worktrees()), (branches, worktrees))
+                self.assertFalse(self.worktree.exists())
+                self.assertFalse(self.ledger.exists(), "refused before the ledger directory is made")
+
+    @unittest.skipUnless(_HAS_TMUX, "the preconditions list the socket's server, and init needs tmux")
+    def test_the_text_reaches_the_childs_run_state_as_the_brief_wrote_it(self) -> None:
+        plan_path = self.write_plan(self.repo.parent / "plan.md")
+        for number, text in enumerate(("- none", HOSTILE_EXCLUSIONS)):
+            with self.subTest(text=text):
+                self.write_brief(None, exclusions=text)
+                self.worktree = self.repo.parent / f"node-wt-{number}"
+                with mock.patch.object(campaign, "_start_child_session"):
+                    code, out, err = self.run_cli(self.launch_argv(self.harness, branch=f"node-{number}"))
+                self.assertEqual(code, 0, out + err)
+                worktree = self.worktree.resolve()
+                exclusions = campaign.campaign_dir(worktree) / "exclusions.md"
+                self.assertEqual(exclusions.read_text(encoding="utf-8"), text)
+                argv = ["init", "--repo", str(worktree), "--plan", str(plan_path), "--harness", "fake"]
+                code, out, err = self.run_cli([*argv, "--harness-command", str(self.harness)])
+                self.assertEqual(code, 0, out + err)
+                run_id, token = parse_init_output(out)
+                state = state_mod.load_state(state_mod.resolve_run_dir(worktree, run_id), token)
+                digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                self.assertEqual(state["exclusions"], {"text": text, "sha256": digest})
+
+
 @unittest.skipUnless(_HAS_TMUX, "tmux is required to drive a real child session")
 class TestStopChildArchive(SandboxLaunchTestCase):
     """`stop-child --archive` after a fake child that writes git-ignored
@@ -1730,7 +1773,8 @@ class TestStopChildArchive(SandboxLaunchTestCase):
         self._git("add", ".gitignore")
         self._git("commit", "-q", "-m", "ignore output")
         (self.dossier / "brief.md").write_text(
-            f"# Brief: t\n\n{self.ledger_section}- README.md\n- Git-ignored output directories: `output/`\n",
+            f"# Brief: t\n\n{self.ledger_section}- README.md\n- Git-ignored output directories: `output/`\n"
+            "\n## Exclusions\n- none\n",
             encoding="utf-8",
         )
         self.commit_dossier()
@@ -2616,7 +2660,7 @@ class TestSandboxedChild(SandboxLaunchTestCase):
     def test_a_sandboxed_launch_confines_the_child_and_stop_child_tears_it_down(self) -> None:
         # The brief pins the policy, so the launch also shows a matching pin is
         # accepted, and excludes a product path, which the policy must deny.
-        self.write_brief(self.pin(self.policy) + "\n\n## Exclusions\n- product: secret")
+        self.write_brief(self.pin(self.policy), exclusions="- product: secret")
         pm_dir = self.worktree_real / ".pm"
         probes = pm_dir / "probes.txt"
         leak = self.worktree_real.parent / "leak"
