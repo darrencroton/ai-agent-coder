@@ -3244,7 +3244,7 @@ class TestReapReviewersKillsPersistedPids(PmTestCase):
             persisted_at_kill.append(persisted["reviewer_pids"])
             killed.append(pgid)
 
-        with mock.patch.object(slice_ops, "_kill_reviewer_pgid", kill):
+        with mock.patch.object(sessions, "kill_process_group", kill):
             slice_ops._reap_reviewers(run_dir, token, current)
         self.assertEqual(state_mod.load_state(run_dir, token)["current_slice"]["reviewer_pids"], [])
         return killed, persisted_at_kill, current

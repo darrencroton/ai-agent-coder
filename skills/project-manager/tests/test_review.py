@@ -2740,22 +2740,20 @@ class TestReviewWrappedInRealSrt(SandboxedReviewTestCase):
         """`srt` is the process-group leader `review` started and the reviewer
         shares its group, so the timeout's killpg reaches the whole tree."""
         token, run_dir = self._sandboxed_run()
-        marker = 40000 + os.getpid() % 10000
-        pattern = f"^sleep {marker}$"
-        self.addCleanup(subprocess.run, ["pkill", "-f", pattern], check=False)
         fake = _write_fake_reviewer(
             self.repo.parent / "fake_hanging_reviewer.sh",
-            f"sleep {marker} &\n"
+            "sleep 300 &\n"
             f"'{sys.executable}' -c 'import os; print(\"PGID=%d\" % os.getpgid(0), flush=True)'\n"
             "echo STARTED\n"
-            f"sleep {marker + 1}",
+            "sleep 300",
         )
-        self.addCleanup(subprocess.run, ["pkill", "-f", f"^sleep {marker + 1}$"], check=False)
-        # A timeout earns one same-seat retry, which times out the same way.
+        # A timeout earns one same-seat retry, which times out the same way. The
+        # 10 s covers `srt` and interpreter start-up on a loaded machine: the
+        # reviewer must have printed STARTED before it expires.
         code, out, err, launched = self._review(
             token,
             sandbox_runtime=False,
-            extra=["--tool", "faketool", "--reviewer-command", str(fake), "--timeout", "5"],
+            extra=["--tool", "faketool", "--reviewer-command", str(fake), "--timeout", "10"],
             launches=2,
         )
         self.assertEqual(code, 2)
@@ -2768,8 +2766,14 @@ class TestReviewWrappedInRealSrt(SandboxedReviewTestCase):
         self.assertIn("STARTED", report, "the background sleep must have started before the timeout")
         self.assertIn(f"PGID={pgid}", report, "the reviewer must share the group `srt` leads")
 
+        # Both launches' groups; a command-line pattern would also match other runs' sleeps.
+        groups = [int(launch[0]) for launch in _LAUNCH_RE.findall(out)]
+        for group in groups:
+            self.addCleanup(sessions_mod.kill_process_group, group)
+
         def survivors() -> str:
-            found = subprocess.run(["pgrep", "-f", f"^sleep ({marker}|{marker + 1})$"], capture_output=True, text=True)
+            listed = ",".join(map(str, groups))
+            found = subprocess.run(["pgrep", "-g", listed], capture_output=True, text=True)
             return found.stdout.strip()
 
         self.assertTrue(self._wait_for(lambda: not survivors(), timeout=10.0), survivors())

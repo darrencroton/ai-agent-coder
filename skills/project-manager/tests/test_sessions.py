@@ -16,6 +16,7 @@ from __future__ import annotations
 import itertools
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -551,6 +552,23 @@ class TestPaneTextRejoinsHardWraps(unittest.TestCase):
 
 
 # --- session_name: no tmux required ------------------------------------------
+
+
+class TestKillProcessGroup(unittest.TestCase):
+    def test_signals_again_until_the_group_is_gone(self) -> None:
+        """The first signal is delivered but misses a member (a fork in progress on macOS)."""
+        answers = [None, None, ProcessLookupError()]
+        with mock.patch.object(sessions.os, "killpg", side_effect=answers) as killpg:
+            sessions.kill_process_group(4321)
+        self.assertEqual(killpg.call_args_list, [mock.call(4321, signal.SIGKILL)] * 3)
+
+    def test_gives_up_on_a_group_that_never_goes(self) -> None:
+        with (
+            mock.patch.object(sessions.os, "killpg") as killpg,
+            mock.patch.object(sessions, "GROUP_KILL_WAIT_SECONDS", 0.05),
+        ):
+            sessions.kill_process_group(4321)
+        self.assertGreater(killpg.call_count, 1)
 
 
 class TestSessionName(unittest.TestCase):

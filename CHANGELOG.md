@@ -10,6 +10,8 @@ Notable changes to this repository. Format follows [Keep a Changelog](https://ke
 
 - **A product exclusion that would blind a sandboxed child is refused, and the Linux limit is stated.** On macOS, `launch-child --sandbox` refuses, and `campaign-preflight` fails under a sandbox pin, a `product:` path that hides something the child must read (`scripts`, `config`, `campaign`, say); **name a more specific path in the brief**. The any-depth sandbox deny of a `product:` path exists on macOS only: on Linux the sparse checkout and the prompt are what protect it, and earlier text that said otherwise was wrong. See `skills/project-manager/references/sandbox.md`.
 
+- **A killed reviewer leaves no child behind.** On macOS one `killpg` can miss a process being forked at that moment, which then outlived `stop` or a review timeout (6 of 604 kills when tried). The kill of a reviewer, sandbox or worktree-setup process group is now repeated until the group is empty, for at most 2 s.
+
 - **`review` shows the verdict it read.** It prints it, stores it with the review and lists it in the assessment, as information and never a gate.
 
 - **Orchestrator: output cut inside a character no longer loses a partial report.** The captured output is read with invalid bytes replaced, and a delegate marked `incomplete` for a missing `SECTION:` block now names a usage-limit or login notice as `failure_class`.

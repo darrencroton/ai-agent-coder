@@ -25,7 +25,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2481,17 +2480,9 @@ def _reap_reviewers(run_dir: Path, token: str, current: dict[str, Any] | None) -
             pgids = list(locked_current.get("reviewer_pids") or [])
             locked_current["reviewer_pids"] = []
     for pgid in pgids:
-        _kill_reviewer_pgid(pgid)
+        # Its `pm review`, when still running, reaps the leader.
+        sessions.kill_process_group(pgid)
     current["reviewer_pids"] = []
-
-
-def _kill_reviewer_pgid(pgid: int) -> None:
-    """killpg, tolerating a process group that is already gone (ESRCH) or
-    unreachable (EPERM) — a hung reviewer that stop reaps."""
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
 
 
 class StopTeardownError(PmError):

@@ -494,6 +494,7 @@ class TestLaunchChildPreconditions(CampaignTestCase):
         argv[argv.index("--base") + 1] = "HEAD"
         return argv
 
+    @unittest.skipUnless(_HAS_TMUX, "the tmux precondition is checked first")
     def test_a_setup_script_runs_in_the_new_worktree_before_the_session_starts(self) -> None:
         self._commit_ignoring("setup-cwd.txt", "link.md")
         script = self.repo.parent / "setup.sh"
@@ -525,6 +526,7 @@ class TestLaunchChildPreconditions(CampaignTestCase):
         self.assertNotIn("messaging-token-leaked", log)
         self.assertIn("bedrock=1", log)
 
+    @unittest.skipUnless(_HAS_TMUX, "the tmux precondition is checked first")
     def test_a_setup_script_that_dirties_the_worktree_fails_the_launch(self) -> None:
         script = self.repo.parent / "setup-dirty.sh"
         script.write_text("echo stray > stray.txt\n", encoding="utf-8")
@@ -536,6 +538,7 @@ class TestLaunchChildPreconditions(CampaignTestCase):
         self.assertIn("stray.txt", err)
         self.assertIn(f"branch node-1 and worktree {self.worktree.resolve()} are left behind", err)
 
+    @unittest.skipUnless(_HAS_TMUX, "the tmux precondition is checked first")
     def test_a_hung_setup_script_is_killed_with_everything_it_started(self) -> None:
         pid_file = self.repo.parent / "sleeper.pid"
         script = self.repo.parent / "setup-hang.sh"
@@ -553,6 +556,7 @@ class TestLaunchChildPreconditions(CampaignTestCase):
         self.assertTrue(self._wait_for(lambda: not _alive(sleeper)), "the script's own child must be dead too")
         self.assertTrue((campaign.campaign_dir(self.worktree.resolve()) / "setup.log").is_file())
 
+    @unittest.skipUnless(_HAS_TMUX, "the tmux precondition is checked first")
     def test_an_interrupted_setup_wait_kills_the_script_group_and_re_raises(self) -> None:
         pid_file = self.repo.parent / "sleeper.pid"
         script = self.repo.parent / "setup-hang.sh"
@@ -583,6 +587,7 @@ class TestLaunchChildPreconditions(CampaignTestCase):
         sleeper = int(pid_file.read_text(encoding="utf-8").strip())
         self.assertTrue(self._wait_for(lambda: not _alive(sleeper)), "the interrupted script's child must be dead")
 
+    @unittest.skipUnless(_HAS_TMUX, "the tmux precondition is checked first")
     def test_a_failing_setup_script_fails_the_launch_before_any_session_and_names_the_leftovers(self) -> None:
         script = self.repo.parent / "setup-fail.sh"
         script.write_text("echo partial > partial.txt\necho 'no data volume' >&2\nexit 3\n", encoding="utf-8")

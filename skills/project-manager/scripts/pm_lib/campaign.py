@@ -50,7 +50,6 @@ import re
 import secrets
 import shlex
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
@@ -1027,7 +1026,7 @@ def run_setup_script(script: Path, content: bytes, worktree: Path, *, log: Path,
         try:
             returncode = _wait_for_setup(process)
         except subprocess.TimeoutExpired:
-            _kill_process_group(process.pid)
+            sessions.kill_process_group(process.pid, process)
             process.wait()
             raise PmError(
                 f"worktree setup {script} did not finish in {SETUP_TIMEOUT_SECONDS}s; everything still in its process "
@@ -1037,7 +1036,7 @@ def run_setup_script(script: Path, content: bytes, worktree: Path, *, log: Path,
         except BaseException:
             # An interrupt or any other failure of the wait: never leave the
             # script's group running behind a launcher that has gone.
-            _kill_process_group(process.pid)
+            sessions.kill_process_group(process.pid, process)
             process.wait()
             raise
     if returncode != 0:
@@ -1058,14 +1057,6 @@ def run_setup_script(script: Path, content: bytes, worktree: Path, *, log: Path,
 def _wait_for_setup(process: subprocess.Popen) -> int:
     """Wait for the setup shell to exit; separate so a test can interrupt the wait."""
     return process.wait(timeout=SETUP_TIMEOUT_SECONDS)
-
-
-def _kill_process_group(pid: int) -> None:
-    """Kill the process group `pid` leads; a group already gone is not an error."""
-    try:
-        os.killpg(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
 
 
 def log_tail(log: Path, lines: int = 3) -> list[str]:

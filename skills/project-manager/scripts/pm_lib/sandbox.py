@@ -89,7 +89,6 @@ import platform
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -1190,10 +1189,7 @@ def _log_tail(log_path: Path, lines: int = 3) -> str:
 def _kill_group(process: subprocess.Popen) -> None:
     """SIGKILL the process group `process` leads (`srt` and the server it
     wraps share it), then reap `process`."""
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+    sessions.kill_process_group(process.pid, process)
     try:
         process.wait(timeout=SRT_EXIT_WAIT_SECONDS)
     except subprocess.TimeoutExpired:

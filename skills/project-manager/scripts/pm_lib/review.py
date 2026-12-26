@@ -786,11 +786,7 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
             # Unconditional: a descendant that ignores SIGTERM would survive
             # if SIGKILL only ran when the leader-wait above also timed out
             # (the leader can exit on SIGTERM while a child lingers).
-            # ProcessLookupError means the group is already empty — success.
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            sessions.kill_process_group(pgid, process)
             returncode = process.wait()
 
     # Reload and clear the recorded pgid FIRST, on every exit path: the
