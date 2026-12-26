@@ -36,7 +36,8 @@ _BRIEF = f"# Brief\n\n## Exclusions\n{_EXCLUSIONS}\n\n## Later\nx\n"
 _TASK = "Audit the receipt.\n\nAnswer in two lines, under a heading of your choice.\n"
 
 # The stand-in for delegate_jobs.py, answering from the config file beside it.
-# With `hang` set the delegate is running until a `cancel` that succeeds.
+# With `hang` set the delegate is running until a `cancel` that succeeds and is
+# not told to `ignore_cancel`.
 _FAKE_DELEGATE_JOBS = """\
 import json, os, sys
 from pathlib import Path
@@ -58,15 +59,21 @@ elif command == "status":
     label = sys.argv[sys.argv.index("--label") + 1]
     running = config["hang"] and not cancelled.exists()
     state = "running" if running else "cancelled" if config["hang"] else config["state"]
-    print(json.dumps([{"label": label, "state": state, "running": running, "returncode": None, "command": ["ARGV"]}]))
+    returncode = config["returncode"]
+    entry = {"label": label, "state": state, "running": running, "returncode": returncode, "command": ["ARGV"]}
+    print(json.dumps([entry]))
 elif command == "cancel":
     if config["cancel_code"]:
         sys.exit("SIGKILL denied")
-    cancelled.touch()
+    if not config["ignore_cancel"]:
+        cancelled.touch()
 elif command == "extract":
     if not config["report"]:
         sys.exit("No output available")
-    sys.stdout.write(config["report"])
+    if "--json" in sys.argv:
+        print(json.dumps({"source": config["source"], "text": config["report"].rstrip()}))
+    else:
+        sys.stdout.write(config["report"])
 """
 
 
@@ -126,6 +133,16 @@ class BuildTaskNodeTests(TaskNodeFixture):
         self.assertIn("by any other route", constraints)
         self.assertNotIn("SECTION:", request["expected_output"] + constraints)
 
+    def test_an_inline_file_keeps_its_trailing_whitespace(self) -> None:
+        for content in ("a\tb\t\n\n\n", "a\tb\t", "line\r\n"):
+            with self.subTest(content=content):
+                self.excerpt.write_bytes(content.encode())
+
+                _policy, request = self.build()
+
+                body = content if content.endswith("\n") else content + "\n"
+                self.assertIn(f") =====\n{body}===== END ", request["context"])
+
     def test_the_orchestrator_accepts_the_policy_and_request(self) -> None:
         policy, request = self.build()
 
@@ -155,6 +172,9 @@ class RunTaskNodeTests(TaskNodeFixture):
         state: str = "completed",
         hang: bool = False,
         cancel_code: int = 0,
+        ignore_cancel: bool = False,
+        source: str = "outfile",
+        returncode: int | None = 0,
     ) -> None:
         config = {
             "log": str(self.log),
@@ -164,6 +184,9 @@ class RunTaskNodeTests(TaskNodeFixture):
             "state": state,
             "hang": hang,
             "cancel_code": cancel_code,
+            "ignore_cancel": ignore_cancel,
+            "source": source,
+            "returncode": returncode,
         }
         (self.fake_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
 
@@ -203,7 +226,7 @@ class RunTaskNodeTests(TaskNodeFixture):
         self.assertEqual(json.loads(self.recorded("delegate-policy.json"))["required_model"], "gpt-6.1-sol")
         self.assertEqual(
             json.loads(self.recorded("status.json")),
-            {"label": request["label"], "state": "completed", "running": False, "returncode": None},
+            {"label": request["label"], "state": "completed", "running": False, "returncode": 0},
         )
         self.assertEqual(self.step_names(), ["init", "launch", "wait", "status", "extract"])
         self.assertEqual({step["root"] for step in self.steps()}, {str(self.record / ".orchestrator")})
@@ -229,6 +252,23 @@ class RunTaskNodeTests(TaskNodeFixture):
             self.run_node(record=self.task)
 
         self.assertEqual(self.recorded("report.md"), first)
+        self.assertFalse(self.log.exists())
+
+    def test_of_two_runs_that_both_found_the_record_empty_only_one_writes_it(self) -> None:
+        build = task_node.build_task_node
+        winner = self.record / "delegate-policy.json"
+
+        def claimed_meanwhile(**kwargs):
+            self.record.mkdir(parents=True)
+            winner.write_text("THE-OTHER-RUN\n", encoding="utf-8")
+            return build(**kwargs)
+
+        with mock.patch.object(task_node, "build_task_node", claimed_meanwhile):
+            with self.assertRaisesRegex(PmError, "an earlier record is never overwritten"):
+                self.run_node()
+
+        self.assertEqual([path.name for path in self.record.iterdir()], [winner.name])
+        self.assertEqual(winner.read_text(encoding="utf-8"), "THE-OTHER-RUN\n")
         self.assertFalse(self.log.exists())
 
     def assert_refused(self, message: str, **kwargs) -> None:
@@ -258,13 +298,65 @@ class RunTaskNodeTests(TaskNodeFixture):
         self.assert_refused("brief could not be read")
 
     def test_a_failed_run_says_so_and_keeps_what_came_back(self) -> None:
-        self.configure(report="Half a reading.\n", wait_code=1, state="failed")
+        self.configure(report="Half a reading.\n", wait_code=1, state="failed", returncode=3)
 
-        with self.assertRaisesRegex(PmError, "the delegate failed \\(state=failed.*the report is at"):
+        with self.assertRaisesRegex(PmError, "the delegate failed \\(state=failed, returncode=3.*the report is at"):
             self.run_node()
 
         self.assertEqual(self.recorded("report.md"), "Half a reading.\n")
         self.assertEqual(json.loads(self.recorded("status.json"))["state"], "failed")
+
+    def test_a_clean_wait_on_a_run_that_did_not_complete_is_no_success(self) -> None:
+        for state, returncode, message in (
+            ("stalled", None, "state=stalled.*may still be running"),
+            ("cancelled", 0, "did not complete \\(state=cancelled, returncode=0\\)"),
+        ):
+            with self.subTest(state):
+                self.configure(report="Part of a reading.\n", state=state, returncode=returncode)
+                record = self.dossier / "tasks" / state
+
+                with self.assertRaisesRegex(PmError, f"{message}; the report is at"):
+                    self.run_node(record=record)
+
+                self.assertEqual((record / "report.md").read_text(encoding="utf-8"), "Part of a reading.\n")
+
+    def test_a_delegate_that_finished_after_the_wait_gave_up_is_said_to_have(self) -> None:
+        self.configure(report="Just too late.\n", wait_code=1)
+
+        with self.assertRaisesRegex(PmError, "timed out after 5s and then finished; the report is at"):
+            self.run_node(timeout=5)
+
+        self.assertNotIn("cancel", self.step_names())
+        self.assertEqual(self.recorded("report.md"), "Just too late.\n")
+
+    def test_an_answer_read_from_stderr_is_an_empty_run_that_keeps_the_text(self) -> None:
+        for source in ("errfile", "errfile_sections", "errfile_result"):
+            with self.subTest(source):
+                self.configure(report="warning: something\n", source=source)
+                record = self.dossier / "tasks" / source
+
+                with self.assertRaisesRegex(PmError, f"the run is empty.*\\(source {source}\\) is at"):
+                    self.run_node(record=record)
+
+                self.assertEqual((record / "report.md").read_text(encoding="utf-8"), "warning: something\n")
+
+    def test_an_answer_read_from_the_session_record_is_an_answer(self) -> None:
+        for source in ("claude_session", "codex_session"):
+            with self.subTest(source):
+                self.configure(report="A real answer.\n", source=source)
+
+                self.assertTrue(self.run_node(record=self.dossier / "tasks" / source).is_file())
+
+    def test_an_incomplete_run_with_recovered_text_says_both(self) -> None:
+        self.configure(report="Recovered.\n", wait_code=1, state="incomplete", source="claude_session")
+
+        with self.assertRaisesRegex(
+            PmError, "standard output \\(state=incomplete\\); what was recovered instead .*claude_session"
+        ) as caught:
+            self.run_node()
+
+        self.assertNotIn("reported nothing", str(caught.exception))
+        self.assertEqual(self.recorded("report.md"), "Recovered.\n")
 
     def test_an_empty_run_says_so(self) -> None:
         for name, wait_code, state, report in (("clean-exit", 1, "incomplete", ""), ("blank", 0, "completed", " \n")):
@@ -302,6 +394,12 @@ class RunTaskNodeTests(TaskNodeFixture):
             self.run_node()
 
         self.assertTrue(json.loads(self.recorded("status.json"))["running"])
+
+    def test_a_cancel_that_leaves_the_delegate_running_is_reported_as_failed(self) -> None:
+        self.configure(report="", wait_code=1, hang=True, ignore_cancel=True)
+
+        with self.assertRaisesRegex(PmError, "cancelling it failed, so it may still be running .it is still running"):
+            self.run_node()
 
 
 if __name__ == "__main__":

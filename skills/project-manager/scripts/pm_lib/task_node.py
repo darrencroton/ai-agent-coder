@@ -5,12 +5,15 @@ the Campaign Manager (CM) gives a read-only delegate. This module builds the
 orchestrator policy and request from the CM's task file, opening the context
 with the dossier brief's `## Exclusions`, inlines the files the CM names, runs
 the delegate through `plan_review.run_delegate` and records it in a directory
-of the dossier that was new or empty.
+of the dossier that was new or empty, claimed before the launch so that no
+second invocation writes over it.
 
 It reads nothing into the report. The command asks for no output format of its
 own: the task file says what it wants, the report is whatever came back, and
-judging it is the CM's (VISION principle 2). A run that failed, timed out or
-came back empty is an error, so it can never read as a finished reading.
+judging it is the CM's (VISION principle 2). It succeeds only when the
+orchestrator records the delegate `completed` with an answer that was not read
+from its stderr; everything else is an error, so a run that failed, timed out,
+stalled or came back empty can never read as a finished reading.
 """
 
 from __future__ import annotations
@@ -30,6 +33,10 @@ _ARTIFACT_DIR = ".orchestrator"
 # The orchestrator requires the field. It names no `SECTION:`, so no output
 # contract is set: the task file says what it wants.
 _EXPECTED_OUTPUT = "What the TASK above asks for, in the form that task asks for it."
+
+# The `extract` sources that are the delegate's stderr: a warning or a progress
+# log there is not an answer.
+_STDERR_SOURCES = frozenset({"errfile", "errfile_sections", "errfile_result"})
 
 # The orchestrator's label shape allows only lowercase letters, digits and
 # hyphens in each part.
@@ -64,7 +71,7 @@ def build_task_node(
     for entry in inline:
         path = entry.expanduser().resolve()
         text, sha256 = _read_input(path, "inline file")
-        blocks.append(plan_review._block(f"{path} (SHA-256 {sha256})", text))
+        blocks.append(_inline_block(f"{path} (SHA-256 {sha256})", text))
 
     tool, model, effort = seat
     slug = _LABEL_UNSAFE_RE.sub("-", record.name.lower()).strip("-")
@@ -120,10 +127,9 @@ def run_task_node(
 ) -> Path:
     """Run one task node, record it in `record`, and return the report's path.
 
-    Everything refused here is refused before `record` is made or anything is
-    launched. After the launch a delegate that failed, timed out or reported
-    nothing is a PmError saying which; whatever came back is already in
-    `report.md`.
+    Everything refused here is refused before anything is launched. After the
+    launch, anything but a `completed` delegate with an answer is a PmError
+    saying which; whatever came back is already in `report.md`.
     """
     record = record.expanduser().resolve()
     dossier = _dossier_for(record)
@@ -144,6 +150,12 @@ def run_task_node(
     )
 
     record.mkdir(parents=True, exist_ok=True)
+    # Two invocations can both have found `record` empty; only the one that
+    # creates its first file goes on.
+    try:
+        (record / plan_review.POLICY_FILE).open("x").close()
+    except FileExistsError:
+        raise _taken(record) from None
     where = f"task-node ({record})"
     run = plan_review.run_delegate(
         record=record,
@@ -153,7 +165,11 @@ def run_task_node(
         timeout=timeout,
         prefix="task-node",
         where=where,
+        read_source=True,
     )
+    # `wait` gave up, and the delegate had finished by the time it was asked.
+    if not run.finished and run.state == "completed":
+        raise PmError(f"{where}: the delegate timed out after {timeout:g}s and then finished{run.kept}")
     if run.cancel_failure:
         raise PmError(
             f"{where}: the delegate timed out after {timeout:g}s and cancelling it failed, so it may still be "
@@ -161,12 +177,26 @@ def run_task_node(
         )
     if run.cancelled:
         raise PmError(f"{where}: the delegate timed out after {timeout:g}s and was cancelled{run.kept}")
+    # `wait` exits 0 for a `stalled` delegate and for a `cancelled` one that
+    # returned 0, so only the recorded state says whether a run finished.
+    if run.state == "stalled":
+        raise PmError(
+            f"{where}: the delegate did not complete (state=stalled): its wrapper died without recording an exit, "
+            f"so it may still be running{run.kept}"
+        )
     # The request declares no SECTION: contract, so the orchestrator calls a
-    # clean exit `incomplete` only when the delegate reported nothing.
-    if run.state == "incomplete" or (run.finished and not run.report_text.strip()):
-        raise PmError(f"{where}: the run is empty, the delegate reported nothing{run.kept}")
-    if not run.finished:
-        raise PmError(f"{where}: the delegate failed (state={run.state}, returncode={run.returncode}){run.kept}")
+    # clean exit `incomplete` only when it printed nothing.
+    no_answer = run.source in _STDERR_SOURCES or not run.report_text.strip()
+    if run.state == "incomplete" or (run.state == "completed" and no_answer):
+        if not run.report.exists():
+            raise PmError(f"{where}: the run is empty, the delegate reported nothing; no report came back")
+        raise PmError(
+            f"{where}: the run is empty, nothing came on the delegate's standard output (state={run.state}); "
+            f"what was recovered instead (source {run.source}) is at {run.report}"
+        )
+    if run.state != "completed":
+        outcome = "failed" if run.state == "failed" else "did not complete"
+        raise PmError(f"{where}: the delegate {outcome} (state={run.state}, returncode={run.returncode}){run.kept}")
     return run.report
 
 
@@ -181,11 +211,25 @@ def _dossier_for(record: Path) -> Path:
     if not existing.is_dir():
         raise PmError(f"--record needs a new or empty directory, and {existing} is not a directory")
     if existing == record and any(record.iterdir()):
-        raise PmError(f"--record {record} is not empty; an earlier record is never overwritten, so name a new one")
+        raise _taken(record)
     dossier = sandbox._git_toplevel(existing)
     if dossier is None:
         raise PmError(f"--record {record} lies in no git repository; a campaign dossier is one")
     return dossier
+
+
+def _taken(record: Path) -> PmError:
+    return PmError(f"--record {record} is not empty; an earlier record is never overwritten, so name a new one")
+
+
+def _inline_block(title: str, text: str) -> str:
+    """One inlined file, fenced like `plan_review._block` but with its text kept exactly.
+
+    `title` carries the digest of the whole file, so nothing is trimmed; a
+    newline is added before the closing fence only when the file lacks one.
+    """
+    newline = "" if text.endswith("\n") else "\n"
+    return f"===== BEGIN {title} =====\n{text}{newline}===== END {title} ====="
 
 
 def _read_input(path: Path, what: str) -> tuple[str, str]:

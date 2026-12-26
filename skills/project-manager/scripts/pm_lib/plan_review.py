@@ -54,6 +54,8 @@ _DELEGATE_JOBS = Path(__file__).resolve().parents[3] / "orchestrator" / "scripts
 _ARTIFACT_ROOT_ENV = "ORCHESTRATOR_ARTIFACT_ROOT"
 
 REVIEWS_DIR = "reviews"
+# The first file `run_delegate` writes into a record.
+POLICY_FILE = "delegate-policy.json"
 _ROUND_RE = re.compile(r"^round-(\d+)$")
 
 # A backstop against a reviewer that hangs, as `review --timeout` is: sized so
@@ -139,6 +141,7 @@ class DelegateRun:
     report_text: str
     cancelled: bool  # `wait` gave up on a running delegate, which was then told to stop
     cancel_failure: str  # why that cancel did not take; "" when it did, or none was needed
+    source: str | None  # where `extract` read `report_text`; None unless `read_source` got one
 
     @property
     def kept(self) -> str:
@@ -352,6 +355,7 @@ def run_delegate(
     timeout: float,
     prefix: str,
     where: str,
+    read_source: bool = False,
 ) -> DelegateRun:
     """Launch `request` under `policy` through the orchestrator and record it in `record`.
 
@@ -362,9 +366,11 @@ def run_delegate(
     and, when anything came back, `report.md` beside them. A failing init,
     launch or status, and a failing extract after a clean wait, raise
     PmError. A delegate that failed, timed out or reported nothing does not:
-    what happened is returned for the caller to judge and word.
+    what happened is returned for the caller to judge and word. With
+    `read_source`, the report is read through `extract --json` and the result
+    says which of the delegate's outputs it came from.
     """
-    policy_file = record / "delegate-policy.json"
+    policy_file = record / POLICY_FILE
     request_file = record / "request.json"
     for path, payload in ((policy_file, policy), (request_file, request)):
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -409,8 +415,23 @@ def run_delegate(
 
     # A failed delegate may have no output at all, which `extract` reports as
     # an error; that is the wait failure, not an extract failure.
-    extracted = step("extract", "--run-dir", run_dir, "--label", label, check=waited.returncode == 0)
+    extracted = step(
+        "extract",
+        "--run-dir",
+        run_dir,
+        "--label",
+        label,
+        *(("--json",) if read_source else ()),
+        check=waited.returncode == 0,
+    )
     report_text = extracted.stdout if extracted.returncode == 0 else ""
+    source = None
+    if read_source and extracted.returncode == 0:
+        try:
+            result = json.loads(extracted.stdout)
+            report_text, source = result["text"], result["source"]
+        except (ValueError, TypeError, KeyError):
+            raise PmError(f"{where}: delegate_jobs.py extract gave no readable result: {_tail(extracted)}") from None
     report = record / "report.md"
     if report_text.strip():
         report.write_text(report_text.rstrip() + "\n", encoding="utf-8")
@@ -422,6 +443,7 @@ def run_delegate(
         report_text=report_text,
         cancelled=cancelled,
         cancel_failure=cancel_failure,
+        source=source,
     )
 
 
