@@ -26,7 +26,7 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Held because:** one campaign's shape. A ratchet at every head is sage26's method, and the generator took the CM a day to write in the dossier. A toolkit node kind, a template digest and a substitution-diff review are a new concept with its own state, and principle 9 says no mechanism for a need one campaign has shown.
 - **Done instead:** the contract now allows the review shape without the tooling: a node generated from a template the owner approved passes the plan-review rule with the template reviewed once and its substitution diff recorded as the instance's review (`references/campaign-mode.md` *Nodes*). The generator stays a dossier script.
 - **Revisit when:** a second campaign writes the same generator, or a campaign's templated nodes again outnumber its change nodes. The design then starts from sage26's `make_rnode.py` and `rnode_receipt.py` in its dossier.
-- **History:** 2026-11-08 proposed (sage26 item 8); 2026-11-09 held, contract clause written; 2026-11-18 lab-families derived N16 and N17 by hand from the reviewed runners and plans of N13 and N14, which cut their plan reviews to two rounds each; no generator was written, so the trigger is not met; 2026-11-23 uchuu-trees E19: the CM again wrote its own launcher generator, which rendered the wrong Developer seat for two nodes; it was a launcher generator, not a node generator, so the trigger is not met.
+- **History:** 2026-11-08 proposed (sage26 item 8); 2026-11-09 held, contract clause written; 2026-11-18 lab-families derived N16 and N17 by hand from the reviewed runners and plans of N13 and N14, which cut their plan reviews to two rounds each; no generator was written, so the trigger is not met; 2026-11-23 uchuu-trees E19: the CM again wrote its own launcher generator, which rendered the wrong Developer seat for two nodes; it was a launcher generator, not a node generator, so the trigger is not met; 2026-12-26 sage26-v112 wrote 35 per-node plan generators over two shared templates (`tools/change_plan.py`, `tools/evidence_plan.py`) that it kept in its dossier; held: the CM built what it needed in its own shape, which differs from sage26's.
 
 ### Host-check receipts: `pm.py host-check <runner> --at <commit>`
 
@@ -35,7 +35,7 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Held because:** it creates a second evidence path outside both the sandbox and plan nodes, which blurs who measures (`references/campaign-mode.md` *Validation*: the CM measures through evidence nodes, run by a child PM at a recorded SHA). The CM's pre-merge verification needs no command: it reuses the evidence-runner skeleton and is recorded as verification. The accepted-denial use is campaign-specific so far.
 - **Done instead:** one sentence in *Validation*: a check the CM runs on the host is its own verification, recorded in the dossier, and never the receipt.
 - **Revisit when:** a campaign again records a measurement as impossible in the sandbox (an accepted denial in the brief) and needs it more than once or twice. The change is then a contract amendment first, approved by the owner before anything is built: a host check is the receipt only for such a measurement, and otherwise stays verification.
-- **History:** 2026-11-08 proposed (sage26 item 9); 2026-11-09 held, one sentence written; 2026-11-23 uchuu-trees E28: the same two converter cases the sandbox refuses needed a host run again, so the revisit condition is met; the contract amendment is the owner's decision, and the entry stays open until it is made.
+- **History:** 2026-11-08 proposed (sage26 item 9); 2026-11-09 held, one sentence written; 2026-11-23 uchuu-trees E28: the same two converter cases the sandbox refuses needed a host run again, so the revisit condition is met; the contract amendment is the owner's decision, and the entry stays open until it is made; 2026-12-26 sage26-v112 wrote `tools/hostcheck.sh`, the revisit condition having been met already; held: the contract amendment is the owner's, and has not been made.
 
 ### Token spend per review commission in the ledger
 
@@ -130,7 +130,7 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Evidence:** uchuu-trees action item 2: the CM wrote a time ahead of the clock four times, despite a lesson recorded after the first.
 - **Held because:** times in `work.md` are the CM's notes, not evidence: the record's times come from commits and `pm dossier counts`. The lesson, take the time from `date` in the writing command, is practice, and a tool would need a schema for a table the CM edits as Markdown (see the closed dossier sidecar).
 - **Revisit when:** a wrong time misleads an owner decision or a count.
-- **History:** 2026-11-23 proposed (uchuu-trees action item 2) and held; 2026-12-25 phase-g: the CM wrote two times without reading the clock on 24 Dec (reading 94's launch and the dispositions' window, the clock read 20:44 and 20:46), after the lesson was recorded (D51). Still no wrong time reached an owner decision or a count, so it stays held; the rule that times come from `date`, in the command that writes them, is now in `references/campaign-mode.md` *The CM's own conduct*.
+- **History:** 2026-11-23 proposed (uchuu-trees action item 2) and held; 2026-12-25 phase-g: the CM wrote two times without reading the clock on 24 Dec (reading 94's launch and the dispositions' window, the clock read 20:44 and 20:46), after the lesson was recorded (D51). Still no wrong time reached an owner decision or a count, so it stays held; the rule that times come from `date`, in the command that writes them, is now in `references/campaign-mode.md` *The CM's own conduct*; 2026-12-26 sage26-v112: about ten wrong times, each corrected (`retrospective.md`, *Times from the clock*); held: none misled a decision or a count.
 
 ### Claude read-only delegates run in plan mode and cannot write temporary files
 
@@ -139,14 +139,6 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Held because:** plan mode is what makes a Claude delegate read-only at all; a mode that writes scratch files is a weaker boundary, and `acceptEdits` writes the repository too. A scratch-only grant needs a sandbox the orchestrator does not start for a delegate, and a read-only delegate that runs code is a different seat (the diagnosis delegate of `references/campaign-mode.md` *Nodes*).
 - **Done instead:** a reading that needs to run a control is planned as a diagnosis, or the CM runs the control and the reading judges its output.
 - **Revisit when:** a campaign's readings need to run code more than occasionally, or `claude` gains a read-only mode that allows writes beneath one directory.
-- **History:** 2026-12-25 proposed (phase-g toolkit review) and held.
-
-### A task-node helper in the toolkit
-
-- **Proposed:** `pm.py task-node`, the read-only task node's counterpart of `review-plan`: it builds the orchestrator request from the node's task file and inline files, opens the context with the brief's `## Exclusions` and a no-delete rule, runs the delegate and records the report, so the Exclusions reach every task-node seat by construction.
-- **Evidence:** phase-g wrote `tools/task_node.py` (139 lines) in its dossier; an earlier helper omitted the Exclusions and one delegate read another campaign's results (E2), and a plan reviewer ran `rm` because `review-plan`'s prompt did not carry the rule (`review-plan` now carries both: `pm_lib/plan_review.py`). Two task seats started in the same moment also failed at `delegate_jobs.py init`, a race in the orchestrator's `current` pointer that is fixed (see the changelog).
-- **Held because:** one campaign's helper, whose shape (which files are inlined, where the report goes, the artifact root) is campaign-specific; `references/campaign-mode.md` *Nodes* now says what such a helper carries.
-- **Revisit when:** a second campaign writes the same helper, or an omission reaches a seat again.
 - **History:** 2026-12-25 proposed (phase-g toolkit review) and held.
 
 ---
@@ -159,6 +151,15 @@ The reviews this document distils are the shakedown review (2026-10-25) and the 
 - **Done instead:** `campaign-mode.md` *One ledger per campaign* says a stopped child's run stays `active` and its last window `open`, and that the CM says so where it quotes those counts.
 - **Revisit when:** a second campaign's counts or leaderboard are distorted by stopped children, or a findings report needs `dossier counts` to be right without a hand correction.
 - **History:** 2026-12-25 built and removed the same day (the panel's review of the phase-g toolkit change); opened with the safe design above.
+
+### A mechanical block on deletion
+
+- **Proposed:** a seat is stopped from deleting a file, not only told not to: a shell wrapper around `rm`, or a sandbox rule.
+- **Evidence:** sage26-v112: a delegate removed one empty file of its own with `rm -f` although its prompt stated the rule, and nothing of value was lost; the retrospective asks for a shell wrapper or a sandbox deny on `rm` (`retrospective.md`, *A delegate used `rm -f`*).
+- **Held because:** the sandbox has no rule for unlinking, a `PATH` shim is bypassed by `/bin/rm`, and git and builds unlink as they work.
+- **Done instead:** it stays a prompt rule, and nothing detects or blocks a deletion: the owner's no-delete bullet in the brief's `## Exclusions` reaches the seats' prompts (`references/dossier-template.md` offers it), and `review-plan` and `task-node` forbid deleting or moving anything.
+- **Revisit when:** a deletion loses something.
+- **History:** 2026-12-26 proposed (sage26-v112 retrospective) and held.
 
 ## Closed
 
@@ -297,3 +298,9 @@ Proposals that were first held or declined and later built when the evidence cha
 
 - **Seen 2026-12-16** (lab-ladder, the post-campaign review, node n3-checks): a unit test's stand-in process and its parent, started inside the node's sandbox, ran for 22 hours after the node was stopped and its worktree and sandbox temp directory removed; nothing the toolkit records names such a process.
 - **Built the same day** in `pm_lib/campaign.py` (`find_leftover_processes`): after everything else `stop-child` scans `ps` for processes whose command line names the node worktree or the child's sandbox temp dir as a whole path, excluding itself and its ancestors, and prints each (pid, start time, command) as left running, or `none found`, or that the scan could not be made. It signals nothing and leaves the exit status alone: the scan is a heuristic over command-line text, and whether a match is the child's is the CM's call.
+
+### A task-node helper in the toolkit
+
+- **Proposed and held 2026-12-25** (phase-g toolkit review): `pm.py task-node`, the read-only task node's counterpart of `review-plan`: it builds the orchestrator request from the node's task file and inline files, opens the context with the brief's `## Exclusions` and a no-delete rule, runs the delegate and records the report, so the Exclusions reach every task-node seat by construction. The evidence: phase-g wrote `tools/task_node.py` (139 lines) in its dossier; an earlier helper omitted the Exclusions and one delegate read another campaign's results (E2), and a plan reviewer ran `rm` because `review-plan`'s prompt did not carry the rule (`review-plan` now carries both: `pm_lib/plan_review.py`). Two task seats started in the same moment also failed at `delegate_jobs.py init`, a race in the orchestrator's `current` pointer that is fixed (see the changelog). It was held as one campaign's helper, whose shape (which files are inlined, where the report goes, the artifact root) is campaign-specific, to be revisited when a second campaign wrote the same helper or an omission reached a seat again.
+- **Built 2026-12-26** as `pm.py task-node` (`pm_lib/task_node.py`), after sage26-v112 wrote the same helper (`tools/task_node.py`, 132 lines): it opens the request with the brief's `## Exclusions` under the wording `review-plan` uses, forbids deleting or moving anything, runs one read-only delegate and records the request, policy, status and report, asking for no report format (`references/campaign-mode.md` *Nodes*).
+- **History:** 2026-12-25 proposed (phase-g toolkit review) and held; 2026-12-26 sage26-v112 wrote the same helper (`tools/task_node.py`, 132 lines), so the condition is met; built.

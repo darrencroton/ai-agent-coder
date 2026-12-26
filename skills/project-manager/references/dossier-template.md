@@ -98,6 +98,8 @@ nodes/*/reviews/*/orchestrator/
 
 `## Exclusions` is required: `launch-child` refuses a brief without it or with nothing in it, so a brief that excludes nothing says `- none`. Its whole text, as written, reaches every seat's prompt ([campaign-mode.md](campaign-mode.md) *Nodes*), so a rule every seat must follow, like the no-delete bullet, belongs there. That bullet is a prompt rule: nothing detects or blocks a deletion.
 
+A rehearsal needs nothing new: it is a copy of the dossier with its own campaign id, and its own branch, directories and ledger as far as the owner wants them apart. Whether the real campaign may read the rehearsal's outputs is the owner's line in *Exclusions*.
+
 The `- Plan-node budgets:` line is the one `launch-child` reads, so it holds only `name number` entries separated by `;`: `campaign` is the campaign-wide limit of plan nodes (change and evidence nodes, counted from the node branches launched), and a target name is the first word of the `Target` cell of its nodes' rows in `work.md`; the lines beside it say what each limit counts, and each launch prints where it stands ([campaign-mode.md](campaign-mode.md) *The loop and its rules*, *Budgets*). Every branch under `campaign/<id>/` counts as a plan node, so the integration branch and any other branch the campaign keeps go elsewhere (`campaign-preflight` fails an integration branch there).
 
 For a documentation target in the Targets table, each measured statement names its record (the receipt or evidence entry) as it is written, so the acceptance claims read is a lookup.
@@ -120,6 +122,11 @@ A target that sets a verdict threshold on a finite sample says, in the brief or 
 | Id | Kind | Host | Objective | Target | Dependencies | Surface | Resources | Status | Base SHA | Head SHA |
 |---|---|---|---|---|---|---|---|---|---|---|
 | N1 | change \| evidence \| task | <local, or a host brief.md's Remote hosts section names> | <one line> | T1 | <node ids, or none> | <authorized entries> | <exclusive resources, or none> | <status> | <SHA> | <SHA> |
+
+## Budgets
+- Campaign: <the last launch's `budget:` line for the campaign, or none yet>
+- <target>: <the last launch's `budget:` line for the target>
+- Other limits: <each other limit brief.md's Budgets section sets, with what is used, or none>
 
 ## Side records
 - <what the owner asked for>: <where it is written, or not written>
