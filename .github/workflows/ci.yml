@@ -23,9 +23,10 @@ jobs:
       # Runtime tests drive tmux-backed sessions with fake harnesses injected
       # via --harness-command; no real coding CLI is needed. Tests that require
       # tmux self-skip when it is absent, so installing it here runs the full
-      # suite rather than a subset.
-      - name: Install tmux
-        run: sudo apt-get update && sudo apt-get install -y tmux
+      # suite rather than a subset. The sandbox here-document test runs zsh,
+      # which the runner image does not ship.
+      - name: Install tmux and zsh
+        run: sudo apt-get update && sudo apt-get install -y tmux zsh
 
       - name: Git identity for test commits
         run: |
