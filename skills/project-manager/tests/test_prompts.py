@@ -20,6 +20,8 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from pm_test_helpers import HOSTILE_EXCLUSIONS
+
 from pm_lib import PmError
 from pm_lib import plan as plan_mod
 from pm_lib import prompts
@@ -293,6 +295,24 @@ class TestRenderDeveloperPrompt(unittest.TestCase):
             "additions (paths PM authorized mid-run on recorded repository evidence; `none` if there are none):\nnone",
             without_grant,
         )
+
+    def test_exclusions_render_as_plain_text_or_the_literal_none(self) -> None:
+        for rendered in self._render_both(exclusions=HOSTILE_EXCLUSIONS):
+            self.assertIn(f"binds you in the same way:\n{HOSTILE_EXCLUSIONS}\n\nWorkflow:", rendered)
+        for rendered in self._render_both():
+            self.assertIn("binds you in the same way:\nnone\n\nWorkflow:", rendered)
+
+    def test_both_templates_bind_the_seat_to_the_exclusions_by_any_route(self) -> None:
+        for path in (prompts._DEFAULT_REFERENCE_PATH, prompts._DEFAULT_REVIEWER_REFERENCE_PATH):
+            template = prompts.load_template(path)
+            for phrase in (
+                "They bind you",
+                "by any route, a filesystem search, another checkout and git history included",
+                "A path on their `CM only:` line is excluded for you too",
+                "{exclusions}",
+            ):
+                with self.subTest(template=path.name, phrase=phrase):
+                    self.assertIn(phrase, template)
 
     def _render_both(self, **kwargs) -> tuple[str, str]:
         paths = dict(

@@ -385,8 +385,11 @@ def _readable_lines(report: str) -> list[str]:
 def report_verdict(report: str, *, skill: str | None = None) -> str | None:
     """The verdict a review report states (the last one), or None when it states none.
 
-    A verdict-presence check, and the caller uses the value only as that
-    (`is None`). A line opens with a `Verdict` label (`_VERDICT_LABEL_RE`)
+    The caller decides only on presence (a report with none is a failed
+    commission); the value is also stored with the review and shown to PM,
+    as information quoted from the report that no floor fact or command
+    decides on. It is a heuristic reading, so the report is the authority.
+    A line opens with a `Verdict` label (`_VERDICT_LABEL_RE`)
     and, on that line after the label or on any line of its section up to
     the next heading, a verdict stands: PASS WITH RISKS, PASS, FAIL or
     BLOCKED, leading the text in any case or written in capitals. Block
@@ -533,6 +536,8 @@ class ReviewOutcome:
     # inventory-verified commission and an unverifiable override sharing the
     # same (tool, model, effort) would be indistinguishable identity-wise.
     command_override: bool = False
+    # The verdict the report states, as `report_verdict` reads it. Shown to PM, never decided on.
+    verdict: str | None = None
 
 
 @dataclass(frozen=True)
@@ -608,6 +613,7 @@ class _Pinned:
     plan_slice: plan_mod.PlanSlice
     plan_path: str
     commissioned_grants: list[dict[str, Any]]
+    exclusions: str | None
     drift_record: tuple[dict[str, Any], str] | None
     origin_event: dict[str, Any]
     sandboxed: bool
@@ -661,6 +667,7 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
         drift_audit_report=drift_record[1] if drift_record else None,
         pm_adjudications=pinned.pm_adjudications,
         pm_surface_grants=pinned.commissioned_grants,
+        exclusions=pinned.exclusions,
         skill_name=skill,
         repo=str(repo),
         slice_id=slice_id,
@@ -779,11 +786,7 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
             # Unconditional: a descendant that ignores SIGTERM would survive
             # if SIGKILL only ran when the leader-wait above also timed out
             # (the leader can exit on SIGTERM while a child lingers).
-            # ProcessLookupError means the group is already empty — success.
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            sessions.kill_process_group(pgid, process)
             returncode = process.wait()
 
     # Reload and clear the recorded pgid FIRST, on every exit path: the
@@ -820,7 +823,8 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
     # non-zero exit, via its stderr.
     report_text = "" if failed else report_original.read_text(encoding="utf-8", errors="replace")
     empty = not failed and not report_text.strip()
-    incomplete = not failed and not empty and report_verdict(report_text, skill=skill) is None
+    verdict = None if failed or empty else report_verdict(report_text, skill=skill)
+    incomplete = not failed and not empty and verdict is None
     if failed or empty or incomplete:
         stderr_tail = _tail(stderr_path)
         failure_class = classify_failure(
@@ -887,6 +891,7 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
                     "before_head": pinned.before_head,
                     "artifact": str(report_original),
                     "sha256": sha256,
+                    "verdict": verdict,
                     "launched_at": launched_at,
                     "at": state_mod.utc_now_iso(),
                     # How many surface grants this reviewer's prompt showed.
@@ -928,6 +933,7 @@ def _commission(pinned: _Pinned, seat: _Seat) -> ReviewOutcome | FailedCommissio
         changed_files=pinned.changed_files,
         artifact_path=report_original,
         sha256=sha256,
+        verdict=verdict,
     )
 
 
@@ -1165,6 +1171,7 @@ def run_review(
         plan_slice=plan_slice,
         plan_path=str(state["plan"]["path"]),
         commissioned_grants=commissioned_grants,
+        exclusions=slice_ops.frozen_exclusions(state),
         drift_record=(
             None
             if skill == "drift-audit"

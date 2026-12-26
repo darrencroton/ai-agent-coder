@@ -17,7 +17,8 @@ was started with. This module is the toolkit's one seam onto that mechanism:
   checkout because git honours them in a plain one too), a grant on the
   worktree's own Claude Code transcript directory and, in the server's
   policy, an any-depth deny of each of a campaign brief's product
-  exclusions, plus the refusal of a write grant reaching `srt`'s own installation or the
+  exclusions (macOS; `blinded_reads` refuses one that would hide what a
+  sandboxed child must read), plus the refusal of a write grant reaching `srt`'s own installation or the
   launchers the host runs it through (`check_binaries`);
 - the host-only control directory and its record (`control_dir`,
   `write_record`, `read_record`), and the per-run temp directory
@@ -88,7 +89,6 @@ import platform
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -650,6 +650,11 @@ def derive_policy(
     any depth: a clone a seat makes under the worktree, the temp dir or a
     reference workspace. The cost is that a full checkout of the product
     anywhere inside fails, and that a same-named path elsewhere is denied too.
+    Its limits: `srt` subtracts from the deny any granted root the glob itself
+    matches, so an exclusion naming a directory at or above such a root denies
+    nothing inside it; and the Linux launcher ignores a `**` pattern, so on
+    Linux there is no deny and the sparse checkout and the prompt are what
+    protect the path.
 
     PmError when a base write grant reaches into the repository (see
     `_refuse_repository_grants`), and when `ledger_dir` is refused.
@@ -720,6 +725,86 @@ def derive_policy(
     policy["network"].setdefault("allowUnixSockets", []).append(socket_grant)
     policy["allowPty"] = True
     return policy
+
+
+def hidden_reads(exclusions: Iterable[str], reads: Iterable[tuple[Path, Path]]) -> dict[str, Path]:
+    """Which of a brief's product `exclusions` the deny `derive_policy` makes
+    of it (macOS) would hide a required path by: each such exclusion with the
+    first path it hides, from `reads`, pairs of (granted root, absolute path at
+    or below it). No filesystem access.
+
+    An exclusion hides a path when it equals, case aside (`_fold`), a run of
+    components ending at the path or at a directory above it. The exception is
+    one that matches the root or a directory above it in exactly that
+    spelling: `srt`, which compares these with regard to case, then subtracts
+    the whole root from the deny."""
+    reads = list(reads)
+    hidden: dict[str, Path] = {}
+    for exclusion in exclusions:
+        run = exclusion.split("/")
+        folded = [_fold(part) for part in run]
+        for root, path in reads:
+            # `parts` starts with "/", which no exclusion names. A run is keyed by where it ends.
+            runs = {end: path.parts[end - len(run) : end] for end in range(len(run) + 1, len(path.parts) + 1)}
+            subtracted = any(end <= len(root.parts) and list(parts) == run for end, parts in runs.items())
+            if not subtracted and any([_fold(part) for part in parts] == folded for parts in runs.values()):
+                hidden[exclusion] = path
+                break
+    return hidden
+
+
+def blinded_reads(exclusions: Iterable[str], *, worktree: Path, node_dir: Path, repo: Path) -> str | None:
+    """Why a sandboxed child could not run under a brief's product
+    `exclusions`, or None when it can: each one that would hide something the
+    child must read, with that path. `launch-child` refuses with it before
+    creating anything and `campaign-preflight` fails with it. `worktree`
+    (the node's, which need not exist) and `node_dir` (the launcher's
+    directory in the dossier) are real paths; `repo` is the product
+    repository. Always None on Linux, where the sandbox makes no such deny
+    (see `derive_policy`)."""
+    if _linux():
+        return None
+    common = _common_dir_of(repo)
+    toolkit = toolkit_root()
+    skills = toolkit / "skills"
+    required = {
+        worktree: (".pm/campaign/launcher.md", ".pm/campaign/exclusions.md", ".pm/runs"),
+        node_dir: ("plan.md", "policy.json"),
+        # The last is where the child's run state lies.
+        common: ("config", "objects", "refs", "worktrees/<node>/pm/<run>/slices"),
+    }
+    reads = [(root, root / name) for root, names in required.items() for name in names]
+    reads += [
+        (toolkit, skills / name)
+        for name in (
+            "project-manager/scripts/pm.py",
+            "project-manager/scripts/pm_lib",
+            "project-manager/references",
+        )
+    ]
+    # Outside every grant: `product: bin` or `product: lib` would take away the interpreter, git and tmux.
+    tools = [sys.executable, os.__file__, *filter(None, map(shutil.which, ("git", "tmux")))]
+    reads += [(Path("/"), Path(os.path.realpath(tool))) for tool in tools]
+    hidden = hidden_reads(exclusions, reads)
+    if not hidden:
+        return None
+    named = "; ".join(f"`product: {exclusion}` hides {path}" for exclusion, path in hidden.items())
+    return (
+        f"the brief's {named}, which a sandboxed child must read (the sandbox denies an excluded name at any"
+        " depth); name a more specific path in the brief"
+    )
+
+
+def exclusion_note(path: str) -> str:
+    """What a sandbox on this host does about the brief's product exclusion
+    `path`, for `campaign-preflight` (see `derive_policy`)."""
+    if _linux():
+        return (
+            f"the sandbox on Linux adds no deny for product path {path} (a `**` pattern is ignored); the sparse"
+            " checkout and the prompt are what protect it"
+        )
+    # A glob at any depth, so a short or common name hides every same-named path inside the sandbox too.
+    return f"a sandboxed child denies /**/{path}, every path of that name at any depth"
 
 
 def derive_reviewer_policy(
@@ -1110,10 +1195,7 @@ def _log_tail(log_path: Path, lines: int = 3) -> str:
 def _kill_group(process: subprocess.Popen) -> None:
     """SIGKILL the process group `process` leads (`srt` and the server it
     wraps share it), then reap `process`."""
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+    sessions.kill_process_group(process.pid, process)
     try:
         process.wait(timeout=SRT_EXIT_WAIT_SECONDS)
     except subprocess.TimeoutExpired:
@@ -2296,8 +2378,9 @@ def ledger_dir_refusals(ledger_dir: Path, campaign_dirs: dict[str, Path | None])
 def brief_exclusions_text(text: str) -> str | None:
     """The body of a brief's `## Exclusions` section as written, trimmed; None when it has none.
 
-    What a seat is told to read nothing of: `review-plan` puts it at the top of every plan
-    reviewer's context, and a Campaign Manager's own task-node helper is to do the same.
+    What every seat is bound by: `review-plan` puts it at the top of every plan reviewer's
+    context, `launch-child` hands it to the child, whose `init` freezes it for its Developer and
+    reviewer prompts, and `task-node` puts it at the top of its delegate's context as `review-plan` does.
     """
     match = _EXCLUSIONS_SECTION.search(text)
     return match.group(1).strip() if match is not None else None
@@ -2312,7 +2395,8 @@ def brief_product_exclusions(text: str) -> list[str]:
     for the seats.
 
     `launch-child` removes each path from the node worktree by a sparse
-    checkout and the derived policy denies it at any depth, so a path that
+    checkout and, on macOS, the derived policy denies it at any depth (see
+    `derive_policy`), so a path that
     would name something other than the one the owner wrote is refused with
     PmError naming its line: an empty path, an absolute one, an empty, `.`
     or `..` component (git would match no path, or one outside the

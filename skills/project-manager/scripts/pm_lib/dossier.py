@@ -231,7 +231,8 @@ def counts(dossier: Path, *, repo: Path | None = None, diff: str | None = None) 
     `validation/<node>/campaign/cm-question.md` and archived
     `cm-question-<N>.md` and, with `repo` and `diff` (a `BASE..HEAD` range of
     two revisions), `git diff --numstat` of the range. A review round with no
-    `status.json` (a `review-plan` that failed or was killed) and a run with
+    finished `status.json` (a `review-plan` that was killed, or stopped before
+    its delegate's end was recorded) and a run with
     no timestamped event are counted and shown `untimed`, and left out of the
     time totals. Anything else unreadable or malformed raises PmError naming
     the file: a count is never a silent zero. Diff files with line counts are
@@ -350,7 +351,8 @@ def _round_seconds(path: Path) -> int | None:
     """Seconds between `started_at` and `finished_at` in a review round's `status.json`, or None when it has none.
 
     A round directory without the file, or a file whose `finished_at` is null, is what a
-    `review-plan` that failed or was interrupted leaves (`plan_review` treats it as a round);
+    `review-plan` that was killed, or stopped before its delegate's end was recorded, leaves
+    (`plan_review` treats it as a round);
     a file that cannot be read, or a timestamp that is not one, is refused.
     """
     if not path.exists():

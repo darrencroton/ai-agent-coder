@@ -162,6 +162,7 @@ def render_developer_prompt(
     before_head: str | None = None,
     granted_surface: list[dict[str, Any]] | None = None,
     question_path: Path | None = None,
+    exclusions: str | None = None,
     reference_path: Path | None = None,
     skills_root: Path | None = None,
     sandboxed: bool = False,
@@ -185,6 +186,11 @@ def render_developer_prompt(
     `question_path` is where the Developer writes a question for PM; it
     defaults to `question.md` in `artifact_dir`, the path `start_slice` also
     exports as `PM_QUESTION_PATH`.
+
+    `exclusions` is the campaign's Exclusions text frozen in run state, or
+    None for the template's literal `none`. It is substituted as a value after
+    the `[sandboxed]` paragraphs are resolved, so braces and marker lines in it
+    are plain text. The wording that binds the seat to it is the template's.
 
     `sandboxed` keeps the template's `[sandboxed]` paragraph (what an `srt`
     sandbox denies the session); otherwise it is removed. A sandboxed render
@@ -217,6 +223,7 @@ def render_developer_prompt(
         "risk_flags": sections.get("Risk Flags", "").rstrip(),
         "validation_plan": sections.get("Validation Plan", "").rstrip(),
         "rollback_path": sections.get("Rollback Path", "").rstrip(),
+        "exclusions": exclusions or "none",
     }
     return _render(template, template_path, "developer prompt", **fields)
 
@@ -390,6 +397,7 @@ def render_reviewer_prompt(
     drift_audit_report: str | None = None,
     pm_adjudications: str | None = None,
     pm_surface_grants: list[dict[str, Any]] | None = None,
+    exclusions: str | None = None,
     reference_path: Path | None = None,
     skills_root: Path | None = None,
     sandboxed: bool = False,
@@ -412,6 +420,9 @@ def render_reviewer_prompt(
     slice, or None for the template's literal `none`. Rendered through the
     same `_render_grant_lines` helper `render_developer_prompt` uses, so the
     Developer and the Reviewer read one identical list of what was granted.
+
+    `exclusions` is the text `render_developer_prompt` takes, rendered the same
+    way.
 
     `validation_plan` is the slice's *Validation Plan* text, as the Developer
     reads it. `validation_record` is the Developer's own `validation.md`, or
@@ -446,6 +457,7 @@ def render_reviewer_prompt(
         "explicit_non_goals": explicit_non_goals,
         "risk_flags": risk_flags,
         "validation_plan": validation_plan or "none",
+        "exclusions": exclusions or "none",
         "validation_record": validation_record or "none",
         "skill_bundle": skill_bundle,
     }

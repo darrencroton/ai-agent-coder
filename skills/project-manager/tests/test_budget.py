@@ -42,6 +42,7 @@ class TestPlanNodeBudgets(PmTestCase):
         return self.launch(node, launched, **brief_arguments).lines
 
     def test_a_launch_past_a_limit_warns_and_one_below_it_does_not(self) -> None:
+        self.assertEqual(self.launch("a", line="- Plan-node budgets: campaign 2; T1 0\n").exceeded, ["T1"])
         self.assertEqual(
             self.lines("a"),
             [

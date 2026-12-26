@@ -12,9 +12,10 @@ It is path-based because ``skills/`` is not an importable package and
 or unloadable ``health.py`` degrades to an ``{"error": ...}`` code block, never
 a failure. Second, ``plan_review`` runs the ``orchestrator`` skill's
 ``delegate_jobs.py``, found by the same kind of relative path, as a
-subprocess and never an import, so nothing of the orchestrator enters this
-process; the orchestrator's own contract validates the request it is given,
-and any step that fails is an error, never a degraded result.
+subprocess and never an import (``task_node`` runs it through the same
+function), so nothing of the orchestrator enters this process; the
+orchestrator's own contract validates the request it is given, and any step
+that fails is an error, never a degraded result.
 """
 
 from __future__ import annotations

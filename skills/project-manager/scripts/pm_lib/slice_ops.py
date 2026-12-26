@@ -25,7 +25,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -126,6 +125,11 @@ def _require_judged(
 
 def pm_dir(repo: Path) -> Path:
     return repo / ".pm"
+
+
+def campaign_exclusions_path(repo: Path) -> Path:
+    """`<repo>/.pm/campaign/exclusions.md`, the brief's Exclusions text `launch-child` leaves for `init_run`."""
+    return pm_dir(repo) / "campaign" / "exclusions.md"
 
 
 def runs_root(repo: Path) -> Path:
@@ -346,7 +350,9 @@ def init_run(
     already validated by `state.tag_value`.
     `policy` is `plan.load_policy`'s result (or None): its protected entries
     and source digest are frozen into run state here, and the policy file is
-    never read again for the rest of the run.
+    never read again for the rest of the run. A campaign child's Exclusions
+    are frozen the same way (`_read_campaign_exclusions`), which refuses
+    before anything is created.
 
     `sandbox_policy`, an `srt` base policy, makes the run sandboxed (Mode B,
     see `sandbox`): the policy is validated, `srt` required and the three
@@ -365,6 +371,7 @@ def init_run(
     """
     if not _executable_exists("tmux"):
         raise PmError("tmux is required to run PM; install it before running init")
+    exclusions = _read_campaign_exclusions(repo)
 
     sandbox_base: dict[str, Any] | None = None
     sandbox_warnings: list[str] = []
@@ -486,6 +493,7 @@ def init_run(
         run_id=run_id,
         run_tag=run_tag,
         pm_model=pm_model,
+        exclusions=exclusions,
     )
 
     if sandbox_base is None:
@@ -554,6 +562,51 @@ def init_run(
         branch=resolved_branch,
         sandbox_warnings=sandbox_warnings,
     )
+
+
+def _read_campaign_exclusions(repo: Path) -> dict[str, str] | None:
+    """The run-state `exclusions` block (`text` and its `sha256`) for a campaign child, None for any other run.
+
+    A worktree is a campaign child's when `launch-child` left a launcher or an
+    Exclusions file in it. The file is child-writable, so it is read here once
+    and only the copy in run state is used afterwards. PmError naming the file
+    when a child's worktree has none that can be read: its seats would
+    otherwise never be told what the owner excluded.
+    """
+    path = campaign_exclusions_path(repo)
+    try:
+        data = pm_paths.read_pm_bytes(repo, path)
+        text = data.decode("utf-8")
+    except FileNotFoundError:
+        if not pm_paths.pm_file_present(repo, path.parent / "launcher.md"):
+            return None
+        raise PmError(
+            f"this worktree is a campaign child's, but {path} is missing; launch-child writes it from the brief's "
+            "## Exclusions, and every seat's prompt carries it"
+        ) from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PmError(f"the campaign's exclusions could not be read: {path} ({exc})") from exc
+    if not text.strip():
+        raise PmError(
+            f"the campaign's exclusions file is blank: {path}; launch-child writes `none` when there are none"
+        )
+    return {"text": text, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def frozen_exclusions(state: dict[str, Any]) -> str | None:
+    """The Exclusions text `init` froze, which both prompts render, or None for a run with none.
+
+    An absent or null block (`init` found no `.pm/campaign/exclusions.md`, or
+    the run is from before the key existed) is none; any other malformed one is a PmError, never read as
+    "nothing is excluded".
+    """
+    block = state.get("exclusions")
+    if block is None:
+        return None
+    text = block.get("text") if isinstance(block, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        raise PmError("run state has an 'exclusions' block without its text")
+    return text
 
 
 def _finish_init(repo: Path, run_dir: Path, run_id: str, note: str) -> None:
@@ -1128,6 +1181,7 @@ def start_slice(
         before_head=before_head,
         granted_surface=plan_mod.slice_grants(state, plan_slice.slice_id),
         question_path=question_path,
+        exclusions=frozen_exclusions(state),
         sandboxed=sandboxed,
     )
     prompt_path = artifact_dir / "prompt.md"
@@ -1847,8 +1901,11 @@ def _reviews_consulted_text(
             if is_review_fresh(review, head, grant_count)
             else " [SUPERSEDED - stale for current HEAD or a later surface grant]"
         )
+        # Absent from a review recorded before the key existed.
+        verdict = f" (stated verdict: {review['verdict']})" if review.get("verdict") else ""
         lines.append(
-            f"- {review.get('skill')}/{review.get('tool')} @ {review.get('head')} -> {review.get('artifact')}{stale}"
+            f"- {review.get('skill')}/{review.get('tool')} @ {review.get('head')} -> "
+            f"{review.get('artifact')}{verdict}{stale}"
         )
     return "\n".join(lines)
 
@@ -2423,17 +2480,9 @@ def _reap_reviewers(run_dir: Path, token: str, current: dict[str, Any] | None) -
             pgids = list(locked_current.get("reviewer_pids") or [])
             locked_current["reviewer_pids"] = []
     for pgid in pgids:
-        _kill_reviewer_pgid(pgid)
+        # Its `pm review`, when still running, reaps the leader.
+        sessions.kill_process_group(pgid)
     current["reviewer_pids"] = []
-
-
-def _kill_reviewer_pgid(pgid: int) -> None:
-    """killpg, tolerating a process group that is already gone (ESRCH) or
-    unreachable (EPERM) — a hung reviewer that stop reaps."""
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
 
 
 class StopTeardownError(PmError):

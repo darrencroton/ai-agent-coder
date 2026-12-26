@@ -27,6 +27,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import time
@@ -483,6 +484,36 @@ def request_stop(session: str) -> None:
 def force_stop(session: str) -> None:
     if session_exists(session):
         _run_tmux("kill-session", "-t", session)
+
+
+# How long `kill_process_group` goes on signalling a group that still answers.
+GROUP_KILL_WAIT_SECONDS = 2.0
+
+
+def kill_process_group(pgid: int, leader: subprocess.Popen | None = None) -> None:
+    """SIGKILL the process group `pgid` until no member is left, for at most
+    `GROUP_KILL_WAIT_SECONDS`.
+
+    One `killpg` is not enough: on macOS it can miss a child that a member is
+    forking at that moment, which then lives on in the group. The id cannot be
+    reused while the group has a member, so repeating the signal is safe. Pass
+    `leader` when the caller started the group's leader, so it is reaped here:
+    an unreaped leader keeps the group in being (`killpg` then succeeds on
+    Linux and raises EPERM on macOS).
+    """
+    deadline = time.monotonic() + GROUP_KILL_WAIT_SECONDS
+    while True:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass  # EPERM: dead members not yet reaped, or a group that is not ours
+        if leader is not None:
+            leader.poll()
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.01)
 
 
 def socket_path(socket: str) -> Path:

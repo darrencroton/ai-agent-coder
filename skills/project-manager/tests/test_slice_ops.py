@@ -34,6 +34,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 import shutil
 
 from pm_test_helpers import (
+    HOSTILE_EXCLUSIONS,
     UNAVAILABLE_DEVELOPER,
     PlanTestCase,
     PmTestCase,
@@ -259,6 +260,7 @@ class TestInitFailures(SliceOpsTestCase):
         self.assertIn("dirty", err)
         self.assertFalse((self.repo / ".pm").exists())
 
+    @unittest.skipUnless(_HAS_TMUX, "tmux is checked before the harness")
     def test_unknown_harness_without_override_exits_two(self) -> None:
         plan_path = self.write_plan(self._plan_path())
         code, _out, err = self.run_cli_in_repo(
@@ -339,6 +341,85 @@ class TestInitFailures(SliceOpsTestCase):
         self.assertIn("pm: error:", err)
         self.assertIn(str(policy_path.resolve()), err)
         self._assert_no_run_created()
+
+
+class TestCampaignExclusions(SliceOpsTestCase):
+    """`init` freezes a campaign child's `.pm/campaign/exclusions.md`, and `start-slice` renders the frozen copy."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plan_path = self.write_plan(self._plan_path(), slices=[{"files": ["a.py"]}])
+        self.harness = write_fake_harness(self.repo.parent / "fake.sh", idle_script())
+        self.exclusions = slice_ops.campaign_exclusions_path(self.repo)
+
+    def _launched_by_a_campaign(self, exclusions: str | bytes | None) -> None:
+        """The files `launch-child` leaves; no `exclusions.md` when None."""
+        slice_ops.write_pm_gitignore(self.repo)
+        self.exclusions.parent.mkdir(parents=True)
+        (self.exclusions.parent / "launcher.md").write_text("# Launcher\n", encoding="utf-8")
+        if exclusions is not None:
+            data = exclusions.encode("utf-8") if isinstance(exclusions, str) else exclusions
+            self.exclusions.write_bytes(data)
+
+    def _init_run(self) -> tuple[Path, str]:
+        code, self.init_out, err = self._init(self.plan_path, self.harness)
+        self.assertEqual(code, 0, err)
+        run_id, token = parse_init_output(self.init_out)
+        return state_mod.resolve_run_dir(self.repo, run_id), token
+
+    def _developer_prompt(self, run_dir: Path, token: str) -> str:
+        """The `prompt.md` `start-slice` writes, with the session's start refused."""
+        with mock.patch.object(sessions, "start_session", side_effect=PmError("no session in this test")):
+            code, _out, err = self.run_cli_in_repo(["start-slice", "--token", token])
+        self.assertIn("no session in this test", err)
+        self.assertEqual(code, 2)
+        prompt = slice_ops.slice_artifact_dir(self.repo, run_dir.name, "Slice 1") / "prompt.md"
+        return prompt.read_text(encoding="utf-8")
+
+    def test_a_childs_prompt_carries_the_text_frozen_at_init_not_a_later_edit(self) -> None:
+        self._launched_by_a_campaign(HOSTILE_EXCLUSIONS)
+        run_dir, token = self._init_run()
+        digest = hashlib.sha256(HOSTILE_EXCLUSIONS.encode("utf-8")).hexdigest()
+        self.assertIn(f"\nexclusions: frozen from .pm/campaign/exclusions.md, SHA-256 {digest}\n", self.init_out)
+        self.exclusions.write_text("- changed after init", encoding="utf-8")
+        prompt = self._developer_prompt(run_dir, token)
+        self.assertIn(f"binds you in the same way:\n{HOSTILE_EXCLUSIONS}\n\nWorkflow:", prompt)
+        self.assertNotIn("changed after init", prompt)
+
+    def test_an_exclusions_file_without_a_launcher_is_frozen_too(self) -> None:
+        self._launched_by_a_campaign(HOSTILE_EXCLUSIONS)
+        (self.exclusions.parent / "launcher.md").unlink()
+        run_dir, token = self._init_run()
+        self.assertEqual(state_mod.load_state(run_dir, token)["exclusions"]["text"], HOSTILE_EXCLUSIONS)
+
+    def test_a_childs_worktree_without_a_readable_file_is_refused_creating_nothing(self) -> None:
+        for content, message in ((None, "is missing"), (b"\xff\xfe", "could not be read"), ("\n", "is blank")):
+            with self.subTest(content=content):
+                shutil.rmtree(self.repo / ".pm", ignore_errors=True)
+                self._launched_by_a_campaign(content)
+                code, out, err = self._init(self.plan_path, self.harness, extra=["--create-branch", "feature/new"])
+                self.assertEqual(code, 2, out + err)
+                self.assertIn(str(self.exclusions), err)
+                self.assertIn(message, err)
+                root = state_mod.state_root(self.repo)
+                self.assertEqual(sorted(root.iterdir()) if root.exists() else [], [])
+                self.assertEqual(self._git("branch", "--list", "feature/new").stdout, "")
+
+    def test_a_run_outside_a_campaign_and_one_from_before_the_key_render_none(self) -> None:
+        run_dir, token = self._init_run()
+        self.assertNotIn("exclusions:", self.init_out)
+        state = state_mod.load_state(run_dir, token)
+        self.assertIsNone(state["exclusions"])
+        self.assertIn("binds you in the same way:\nnone\n\nWorkflow:", self._developer_prompt(run_dir, token))
+        del state["exclusions"]
+        state_mod.save_state(run_dir, state, token)
+        self.assertNotIn("exclusions", state_mod.load_state(run_dir, token))
+        self.assertIn("binds you in the same way:\nnone\n\nWorkflow:", self._developer_prompt(run_dir, token))
+
+    def test_a_malformed_block_is_refused_rather_than_read_as_no_exclusions(self) -> None:
+        for block in ({}, {"text": " "}, "- product: docs/dev"):
+            with self.subTest(block=block), self.assertRaisesRegex(PmError, "'exclusions' block without its text"):
+                slice_ops.frozen_exclusions({"exclusions": block})
 
 
 # --- token gating ------------------------------------------------------------
@@ -3163,7 +3244,7 @@ class TestReapReviewersKillsPersistedPids(PmTestCase):
             persisted_at_kill.append(persisted["reviewer_pids"])
             killed.append(pgid)
 
-        with mock.patch.object(slice_ops, "_kill_reviewer_pgid", kill):
+        with mock.patch.object(sessions, "kill_process_group", kill):
             slice_ops._reap_reviewers(run_dir, token, current)
         self.assertEqual(state_mod.load_state(run_dir, token)["current_slice"]["reviewer_pids"], [])
         return killed, persisted_at_kill, current
