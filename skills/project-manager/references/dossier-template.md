@@ -90,7 +90,7 @@ nodes/*/reviews/*/orchestrator/
 - max_parallel: 1
 
 ## Exclusions
-- product: <path in the product repository no seat may read; launch-child removes it from every node worktree by sparse checkout and the sandbox denies it at any depth>
+- product: <path in the product repository no seat may read; launch-child removes it from every node worktree by sparse checkout; a sandbox also denies it at any depth on macOS only (sandbox.md)>
 - <any other path no seat may read>
 - CM only: <paths the Campaign Manager alone may read, or none; every other seat is excluded from them>
 - <the owner's choice, or omit this line: no seat deletes a file (no rm, git clean or move to /dev/null); a file that must go is moved aside>

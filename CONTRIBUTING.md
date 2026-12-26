@@ -23,6 +23,7 @@ Each contract lives in exactly one place; everything else points at it. Before e
 | Run-state layout and authority model | `skills/project-manager/references/run-state.md` |
 | Protected-paths policy file contract | `skills/project-manager/references/run-state.md` |
 | Campaign-mode (Mode C) operating contract, including remote hosts, and the campaign and site agent launchers | `skills/project-manager/references/campaign-mode.md` |
+| What each campaign command does mechanically | `skills/project-manager/references/campaign-commands.md` |
 | Dossier layout and templates | `skills/project-manager/references/dossier-template.md` |
 | Sandbox contract (the boundary, what enforces what, limitations, base-policy refusals and warnings, derived policies, example policy, per-harness facts) | `skills/project-manager/references/sandbox.md` |
 | Guarded `.pm/` access rule | `skills/project-manager/scripts/pm_lib/pm_paths.py` module docstring |

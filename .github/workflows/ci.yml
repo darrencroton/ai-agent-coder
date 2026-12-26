@@ -126,8 +126,8 @@ jobs:
           # ... except in the PM's review-plan command, which launches
           # delegate_jobs.py as a subprocess and places its run through that
           # documented override (the second cross-skill exception, see
-          # pm_lib/__init__.py), its test, and the README row that says so.
-          check "ORCHESTRATOR_ARTIFACT_ROOT" "${HIST[@]}" ':!skills/orchestrator' ':!skills/project-manager/scripts/pm_lib/plan_review.py' ':!skills/project-manager/tests/test_plan_review.py' ':!skills/project-manager/README.md'
+          # pm_lib/__init__.py) and its test.
+          check "ORCHESTRATOR_ARTIFACT_ROOT" "${HIST[@]}" ':!skills/orchestrator' ':!skills/project-manager/scripts/pm_lib/plan_review.py' ':!skills/project-manager/tests/test_plan_review.py'
           echo "all no-baggage greps clean"
 
       - name: Doc-link reachability (root README and CONTRIBUTING)
