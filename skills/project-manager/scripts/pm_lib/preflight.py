@@ -28,12 +28,13 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import PmError
 from . import budget
@@ -237,8 +238,82 @@ def _create_branch(repo: Path, branch: str, base: str) -> None:
     git_ops.git(repo, "branch", branch, base)
 
 
-def _add_checkout(repo: Path, checkout: Path, branch: str) -> None:
+def _add_checkout(repo: Path, checkout: Path, branch: str, exclusions: list[str]) -> None:
+    """Create the integration checkout without the brief's product `exclusions`, as `launch-child` makes a
+    node worktree (`campaign.apply_exclusions`)."""
     git_ops.git(repo, "worktree", "add", "-q", str(checkout), branch)
+    remove = shlex.join(["git", "-C", str(repo), "worktree", "remove", "--force", str(checkout)])
+    campaign.apply_exclusions(
+        checkout,
+        exclusions,
+        left_behind=f"the checkout {checkout} is left behind; remove it with `{remove}`, then run --commit again",
+    )
+
+
+def _sparse_command(checkout: Path, exclusions: list[str]) -> str:
+    """The shell command that gives `checkout` the sparse patterns `campaign.apply_exclusions` sets."""
+    patterns = ["/*", *(f"!/{path}" for path in exclusions)]
+    return shlex.join(["git", "-C", str(checkout.absolute()), "sparse-checkout", "set", "--no-cone", "--", *patterns])
+
+
+def _not_excluded(checkout: Path, exclusions: list[str]) -> list[str]:
+    """The `exclusions` that `checkout`'s sparse patterns, as git applies them, do not keep out; all of them
+    when it is not sparse. Probed are each path, a file beneath it and every file the checkout's index holds
+    there, so a path the current head lacks is judged too (a later pattern that re-includes only files of
+    some other name, none in the index, goes unseen). The patterns are applied in a throwaway repository:
+    the checkout is only read."""
+
+    def read(*args: str) -> str:
+        return git_ops.git_result(checkout, *args)[1].strip()
+
+    patterns = Path(read("rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"))
+    if read("config", "--type=bool", "--get", "core.sparseCheckout") != "true" or not patterns.is_file():
+        return exclusions
+    listing = git_ops.git_bytes(checkout, "--literal-pathspecs", "ls-files", "-z", "--", *exclusions)
+    if listing is None:
+        raise PmError(f"git ls-files failed in {checkout}")
+    held = {name for name in listing.decode("utf-8", "surrogateescape").split("\0") if name}
+    names = held | set(exclusions)
+    parents = {str(parent) for name in names for parent in PurePosixPath(name).parents}
+    included: list[str] = []
+    # Two rounds, since one index cannot hold both a file `p` and a file beneath it.
+    for probes in (sorted(names - parents), [f"{path}/.pm-preflight-probe" for path in exclusions]):
+        with tempfile.TemporaryDirectory(prefix="pm-preflight-") as temp:
+            scratch = Path(temp)
+            git_ops.git(scratch, "init", "-q")
+            (scratch / ".git" / "info").mkdir(exist_ok=True)
+            shutil.copyfile(patterns, scratch / ".git" / "info" / "sparse-checkout")
+            cone = read("config", "--type=bool", "--get", "core.sparseCheckoutCone") or "false"
+            git_ops.git(scratch, "config", "core.sparseCheckout", "true")
+            git_ops.git(scratch, "config", "core.sparseCheckoutCone", cone)
+            blob = git_ops.git(scratch, "hash-object", "-w", os.devnull)
+            entries = [arg for probe in probes for arg in ("--cacheinfo", f"100644,{blob},{probe}")]
+            git_ops.git(scratch, "update-index", "--add", *entries)
+            git_ops.git(scratch, "sparse-checkout", "reapply")
+            tagged = git_ops.git(scratch, "ls-files", "-t", "-z").split("\0")
+            included += [line[2:] for line in tagged if line.startswith("H ")]
+    return [path for path in exclusions if any(n == path or n.startswith(f"{path}/") for n in included)]
+
+
+def _excluded_path_problem(checkout: Path, exclusions: list[str]) -> str | None:
+    """What is wrong with an existing integration checkout's exclusion of the brief's product paths, and what
+    to do; None when each is off disk and kept out by the sparse patterns. Changes nothing."""
+    present = [path for path in exclusions if os.path.lexists(checkout / path)]
+    try:
+        open_paths = _not_excluded(checkout, exclusions)
+    except (PmError, OSError) as exc:
+        return f"its sparse patterns could not be read: {exc}"
+    problems: list[str] = []
+    if open_paths:
+        problems.append(
+            f"the sparse patterns do not exclude {', '.join(open_paths)}: run `{_sparse_command(checkout, exclusions)}`"
+        )
+    if present:
+        problems.append(
+            f"on disk: {', '.join(present)}; a copy left there is the owner's to remove (preflight changes no "
+            "existing checkout)"
+        )
+    return "; ".join(problems) or None
 
 
 def _make_directory(path: Path) -> None:
@@ -504,6 +579,19 @@ def campaign_preflight(
                     f"{integration_branch} is not built on {base[:12]}; re-pin the base or reset the branch",
                 )
 
+    # The brief's product exclusions, read once: the setup trial applies them
+    # as a launch does, and their own check is reported further down.
+    exclusions: list[str] = []
+    exclusions_error: str | None = None
+    try:
+        exclusions = sandbox.brief_product_exclusions(brief)
+    except PmError as exc:
+        exclusions_error = str(exc)
+    worktree_config_missing = bool(exclusions) and sandbox.inside_sandbox()
+    if worktree_config_missing:
+        local = git_ops.git_result(repo, "config", "--local", "--type=bool", "--get", "extensions.worktreeConfig")
+        worktree_config_missing = local[1].strip() != "true"
+
     if worktree is not None:
         wt = worktree.expanduser()
         if owner and tree and not os.path.lexists(wt):
@@ -512,12 +600,22 @@ def campaign_preflight(
             checks.append(
                 todo(
                     f"integration checkout {wt} exists",
-                    f"git -C {repo} worktree add {wt} {integration_branch}",
-                    partial(_add_checkout, repo, wt, integration_branch),
+                    f"git -C {repo} worktree add {wt} {integration_branch}"
+                    + (f", sparse, without {', '.join(exclusions)}" if exclusions else ""),
+                    partial(_add_checkout, repo, wt, integration_branch, exclusions),
                 )
             )
         elif not wt.is_dir():
-            fail(f"integration checkout {wt} exists", f"git -C {repo} worktree add -b {integration_branch} {wt} <base>")
+            add = shlex.join(["git", "-C", str(repo), "worktree", "add"]) + " "
+            add += (
+                shlex.join([str(wt), integration_branch])
+                if head
+                else f"-b {shlex.join([integration_branch, str(wt)])} <base>"
+            )
+            fail(
+                f"integration checkout {wt} exists",
+                f"{add}, then `{_sparse_command(wt, exclusions)}`" if exclusions else add,
+            )
         else:
             common = git_ops.git_result(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")[1].strip()
             repo_common = git_ops.git_result(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")[1].strip()
@@ -537,6 +635,12 @@ def campaign_preflight(
                 ok("integration checkout is clean") if not dirty else fail(
                     "integration checkout is clean", "; ".join(dirty[:5])
                 )
+                # Without extensions.worktreeConfig inside a sandbox no sparse checkout can be set: that is
+                # reported once, further down.
+                if exclusions and not worktree_config_missing:
+                    name = f"integration checkout {wt} holds no excluded path"
+                    problem = _excluded_path_problem(wt, exclusions)
+                    ok(name) if problem is None else fail(name, problem)
 
     # The protected-paths policy file, as committed at the integration head (the base, in owner mode, until
     # the branch exists).
@@ -563,26 +667,15 @@ def campaign_preflight(
                 ),
             )
 
-    # The brief's product exclusions, read once: the setup trial applies them
-    # as a launch does, and their own check is reported further down.
-    exclusions: list[str] = []
-    exclusions_error: str | None = None
-    try:
-        exclusions = sandbox.brief_product_exclusions(brief)
-    except PmError as exc:
-        exclusions_error = str(exc)
     # A campaign run inside an outer sandbox (agent-sandbox, say): the sparse checkout that applies the
     # exclusions (launch-child's and the setup trial's) sets extensions.worktreeConfig in the repository's
     # own config, which such a sandbox keeps read-only, so it is set once outside. Git reads extensions
     # from the repository's config only.
-    worktree_config_missing = False
     if exclusions and sandbox.inside_sandbox():
         name = f"extensions.worktreeConfig is on in {repo}"
-        local = git_ops.git_result(repo, "config", "--local", "--type=bool", "--get", "extensions.worktreeConfig")
-        if local[1].strip() == "true":
+        if not worktree_config_missing:
             ok(name)
         else:
-            worktree_config_missing = True
             fail(
                 name,
                 f"run `git -C {repo} config extensions.worktreeConfig true` outside the sandbox: the sparse "
@@ -710,6 +803,11 @@ def campaign_preflight(
         fail(
             "brief's Exclusions product: lines name product paths",
             f"{exclusions_error}; launch-child refuses this brief",
+        )
+    elif not sandbox.brief_exclusions_text(brief):
+        fail(
+            "brief has an Exclusions section that is not empty",
+            "add `## Exclusions`, with `- none` when nothing is excluded; launch-child refuses this brief",
         )
     else:
         ok(f"exclusions: {len(exclusions)} product path(s)" if exclusions else "exclusions: none")

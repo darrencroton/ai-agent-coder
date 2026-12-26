@@ -69,8 +69,9 @@ class PreflightTestCase(PmTestCase):
     ) -> None:
         policy_sha = policy_sha or _sha(POLICY)
         setup_sha = setup_sha or _sha(self.setup)
+        exclusions = "" if "## Exclusions" in extra else "## Exclusions\n- none\n"
         (self.dossier / "brief.md").write_text(
-            "# Brief: t\n\n## Pinned references\n"
+            f"# Brief: t\n\n{exclusions}## Pinned references\n"
             f"- Campaign base: `main` at `{self.base}`.\n"
             "## Allowed paths\n"
             f"- Node worktree parent: `{self.parent}`.\n"
@@ -286,7 +287,8 @@ class TestPreflight(PreflightTestCase):
         """Inside a sandbox the repository's config is read-only, so the sparse checkout cannot set it."""
         brief = (self.dossier / "brief.md").read_text(encoding="utf-8")
         brief = brief.replace(f"- `setup.sh` in this dossier, SHA-256 `{_sha(self.setup)}`.", "- none")
-        (self.dossier / "brief.md").write_text(brief + "\n## Exclusions\n- product: secret\n", encoding="utf-8")
+        brief = brief.replace("## Exclusions\n- none\n", "## Exclusions\n- product: secret\n")
+        (self.dossier / "brief.md").write_text(brief, encoding="utf-8")
         (self.dossier / "setup.sh").unlink()
         self._commit_dossier()
         name = f"extensions.worktreeConfig is on in {self.repo.resolve()}"
@@ -1086,6 +1088,130 @@ class TestCommit(OwnerSetupCase):
         code, out, err = self.preflight("--owner", "--digest", "f" * 64)
         self.assertEqual(code, 2, out + err)
         self.assertIn("not allowed with", err)
+
+
+class TestCheckoutExclusions(OwnerSetupCase):
+    """The integration checkout holds none of the brief's `product:` paths."""
+
+    PATHS = ("secret", "notes")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.checkout = self.repo.parent / "integration checkout"  # a space the printed command must quote
+        self.commit_file("secret/x.txt")
+        self._git("branch", "-f", "integration/t", "HEAD")
+        self.exclude(*self.PATHS)
+
+    def commit_file(self, name: str) -> None:
+        (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / name).write_text(f"{name}\n", encoding="utf-8")
+        self._git("add", name)
+        self._git("commit", "-q", "-m", f"add {name}")
+
+    def exclude(self, *paths: str) -> None:
+        self.write_brief(extra="\n## Exclusions\n" + "".join(f"- product: {path}\n" for path in paths))
+        self._commit_dossier()
+
+    def checkout_git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(self.checkout), *args], check=True, text=True, capture_output=True
+        ).stdout.strip()
+
+    def readings(self) -> list[str]:
+        """The owner's and the CM's outputs, having checked that both fail only on the excluded paths."""
+        outputs = []
+        for extra in (("--owner",), ()):
+            code, out, err = self.preflight("--worktree", str(self.checkout), *extra)
+            self.assertEqual(code, 1, out + err)
+            self.assertEqual(self.failures(out), [f"integration checkout {self.checkout} holds no excluded path"], out)
+            outputs.append(out)
+        return outputs
+
+    def passes(self) -> None:
+        code, out, err = self.preflight("--worktree", str(self.checkout))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"ok    integration checkout {self.checkout} holds no excluded path\n", out)
+
+    def test_commit_creates_a_sparse_checkout_and_a_merge_leaves_excluded_paths_absent(self) -> None:
+        head = self._git("rev-parse", "integration/t").stdout.strip()
+        code, out, err = self.owner("--commit")
+        self.assertEqual(code, 0, out + err)
+        self.assertFalse((self.checkout / "secret").exists())
+        self.assertEqual(self.checkout_git("status", "--porcelain"), "")
+        self.assertEqual(self.checkout_git("rev-parse", "HEAD"), head)
+        self._git("checkout", "-q", "-b", "node", head)
+        self.commit_file("notes/new.md")
+        self.commit_file("secret/x2.txt")
+        self.commit_file("kept.txt")
+        self.checkout_git("merge", "-q", "--no-ff", "-m", "merge node", "node")
+        self.assertTrue((self.checkout / "kept.txt").is_file())
+        self.assertFalse((self.checkout / "secret").exists() or (self.checkout / "notes").exists())
+        self.assertEqual(self.checkout_git("status", "--porcelain"), "")
+        self.passes()
+
+    def test_a_checkout_that_is_not_sparse_fails_and_the_printed_commands_fix_it(self) -> None:
+        code, out, err = self.preflight("--worktree", str(self.checkout))
+        add, sparse = re.search(r"-> (git -C .*worktree add .*), then `(.*)`", out).groups()
+        subprocess.run(add, shell=True, check=True)
+        for out in self.readings():
+            self.assertIn("do not exclude secret, notes", out)
+            self.assertIn("on disk: secret;", out)
+            self.assertIn(f"run `{sparse}`", out)
+        self.assertTrue((self.checkout / "secret" / "x.txt").exists(), "preflight changes no existing checkout")
+        subprocess.run(sparse, shell=True, check=True)
+        self.passes()
+
+    def test_patterns_are_judged_by_what_they_do_even_for_paths_the_head_lacks(self) -> None:
+        self.assertEqual(self.owner("--commit")[0], 0)
+        cases = {
+            "a path not in the head": (["/*", "!/secret"], "notes"),
+            "a later re-include": (["/*", "!/secret", "!/notes", "secret/x.txt"], "secret"),
+        }
+        for label, (patterns, path) in cases.items():
+            with self.subTest(label):
+                self.checkout_git("sparse-checkout", "set", "--no-cone", "--", *patterns)
+                for out in self.readings():
+                    self.assertIn(f"do not exclude {path}: run", out)
+        # A wider pattern excludes the path without naming it.
+        self.commit_file("docs/dev/a.md")
+        self.exclude("docs/dev")
+        self.checkout_git("sparse-checkout", "set", "--no-cone", "--", "/*", "!/docs")
+        self.passes()
+
+    def test_a_recreated_committed_file_fails_though_the_patterns_and_the_status_are_right(self) -> None:
+        self.assertEqual(self.owner("--commit")[0], 0)
+        (self.checkout / "secret").mkdir()
+        (self.checkout / "secret" / "x.txt").write_text("secret/x.txt\n", encoding="utf-8")
+        self.assertEqual(self.checkout_git("status", "--porcelain"), "")
+        for out in self.readings():
+            self.assertIn("on disk: secret;", out)
+            self.assertNotIn("sparse-checkout set", out)
+        self.assertTrue((self.checkout / "secret" / "x.txt").exists())
+
+    def test_inside_an_outer_sandbox_without_worktree_config_there_is_one_message(self) -> None:
+        self._git("worktree", "add", "-q", str(self.checkout), "integration/t")
+        with mock.patch.dict(os.environ, {"SANDBOX_RUNTIME": "1"}):
+            code, out, err = self.preflight("--worktree", str(self.checkout))
+        self.assertEqual(
+            self.failures(out), [f"extensions.worktreeConfig is on in {self.repo.resolve()}", "setup.sh trial"], out
+        )
+
+    def test_a_missing_or_empty_exclusions_section_fails_and_none_passes(self) -> None:
+        name = "brief has an Exclusions section that is not empty"
+        brief = self.dossier / "brief.md"
+        for label, section, failed in (
+            ("missing", "", [name]),
+            ("empty", "## Exclusions\n\n", [name]),
+            ("none", None, []),
+        ):
+            with self.subTest(label):
+                self.write_brief()
+                if section is not None:
+                    text = brief.read_text(encoding="utf-8").replace("## Exclusions\n- none\n", section)
+                    brief.write_text(text, encoding="utf-8")
+                self._commit_dossier()
+                code, out, err = self.preflight()
+                self.assertEqual(self.failures(out), failed, out + err)
 
 
 def git_branch(checkout: Path) -> str:
