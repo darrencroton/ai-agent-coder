@@ -20,6 +20,8 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from pm_test_helpers import HOSTILE_EXCLUSIONS
+
 from pm_lib import PmError
 from pm_lib import plan as plan_mod
 from pm_lib import prompts
@@ -295,9 +297,8 @@ class TestRenderDeveloperPrompt(unittest.TestCase):
         )
 
     def test_exclusions_render_as_plain_text_or_the_literal_none(self) -> None:
-        text = "- product: docs/dev\n- `{home}/{{notes}}` and a lone }\n[sandboxed]\n- no `rm`"
-        for rendered in self._render_both(exclusions=text):
-            self.assertIn(f"binds you in the same way:\n{text}\n\nWorkflow:", rendered)
+        for rendered in self._render_both(exclusions=HOSTILE_EXCLUSIONS):
+            self.assertIn(f"binds you in the same way:\n{HOSTILE_EXCLUSIONS}\n\nWorkflow:", rendered)
         for rendered in self._render_both():
             self.assertIn("binds you in the same way:\nnone\n\nWorkflow:", rendered)
 

@@ -383,6 +383,12 @@ class TestCampaignExclusions(SliceOpsTestCase):
         self.assertIn(f"binds you in the same way:\n{HOSTILE_EXCLUSIONS}\n\nWorkflow:", prompt)
         self.assertNotIn("changed after init", prompt)
 
+    def test_an_exclusions_file_without_a_launcher_is_frozen_too(self) -> None:
+        self._launched_by_a_campaign(HOSTILE_EXCLUSIONS)
+        (self.exclusions.parent / "launcher.md").unlink()
+        run_dir, token = self._init_run()
+        self.assertEqual(state_mod.load_state(run_dir, token)["exclusions"]["text"], HOSTILE_EXCLUSIONS)
+
     def test_a_childs_worktree_without_a_readable_file_is_refused_creating_nothing(self) -> None:
         for content, message in ((None, "is missing"), (b"\xff\xfe", "could not be read"), ("\n", "is blank")):
             with self.subTest(content=content):
