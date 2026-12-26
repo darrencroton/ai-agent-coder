@@ -38,7 +38,9 @@ launch-child --repo R --base REF --branch B --worktree PATH --prompt-file FILE -
 
 The child's environment carries `PM_TMUX_SOCKET` (so the Developers it launches share that server), `PM_CM_QUESTION_PATH` and `PM_CHILD_RESULT_PATH`, never `PM_RUN_TOKEN`.
 
-### What it refuses before creating anything
+### What it refuses before creating the branch or worktree
+
+The Exclusions, setup-pin and budget refusals come before anything is created. The command then makes the campaign's ledger directory, empty, when it is absent (and on Linux, for a sandboxed launch, the shared ledger directories), so a later refusal in this list can leave those behind.
 
 - An unresolvable repository or base.
 - A base commit that tracks HANDOFF.md (a child PM's handoff must be untracked).
@@ -48,7 +50,7 @@ The child's environment carries `PM_TMUX_SOCKET` (so the Developers it launches 
 - A `--socket` that is blank, contains whitespace or `/`, is longer than 64 characters, or is `default` (the operator's own unscoped server).
 - A socket (explicit or default) whose tmux server already hosts a session or cannot be listed (any tmux error other than no server on that socket), since `stop-child` kills the whole server.
 - `tmux` or the harness executable not on `PATH`.
-- With `--sandbox` on macOS, a `product:` path of the brief that would hide something the child must read, because the sandbox denies that name at any depth ([sandbox.md](sandbox.md#what-the-toolkit-adds-the-three-derived-policies)). What is protected: in the node worktree, `.pm/campaign/launcher.md`, `.pm/campaign/exclusions.md` and `.pm/runs`; the node directory's `plan.md`; `config`, `objects` and `refs` in the product repository's common git dir; and in the toolkit checkout, `skills/project-manager/scripts/pm.py`, `scripts/pm_lib`, `references` and `skills/orchestrator/scripts/delegate_jobs.py`. An ordinary name such as `scripts`, `config` or `campaign` is therefore refused; the fix is a more specific path in the brief.
+- With `--sandbox` on macOS, a `product:` path of the brief that would hide something the child must read, because the sandbox denies that name at any depth ([sandbox.md](sandbox.md#what-the-toolkit-adds-the-three-derived-policies)). What is protected: in the node worktree, `.pm/campaign/launcher.md`, `.pm/campaign/exclusions.md` and `.pm/runs`; the node directory's `plan.md` and `policy.json`; in the product repository's common git dir, `config`, `objects`, `refs` and the child's run state; in the toolkit checkout, `skills/project-manager/scripts/pm.py`, `scripts/pm_lib` and `references`; and, outside every grant, the Python interpreter and its library, `git` and `tmux`. An ordinary name such as `scripts`, `config`, `campaign`, `bin` or `lib` is therefore refused; the fix is a more specific path in the brief.
 - A prompt file whose directory (`nodes/<node>/`) is inside a git repository and holds uncommitted or untracked files (the refusal names them; a prompt file in no repository is not checked).
 - What the dossier brief requires (below).
 
@@ -63,7 +65,7 @@ The child's environment carries `PM_TMUX_SOCKET` (so the Developers it launches 
 
 ### Sandbox
 
-With `--sandbox FILE` (`srt` on `PATH`), after `--setup` the child's tmux server is started under `srt` with the policy derived from that base policy and verified with two probes, and the child's session is created through it. The manifest gains a `sandbox` block, policy warnings print as `WARNING:` lines, and the `watch:` line becomes the attach-policy form, the only safe way to attach to a sandboxed child (operator discipline). The boundary, the refusals and the platforms are in [sandbox.md](sandbox.md): see [*The boundary*](sandbox.md#the-boundary) and [*Mode C*](sandbox.md#mode-c-a-sandboxed-campaign).
+With `--sandbox FILE`, after `--setup` the child's tmux server is started under `srt` (on Linux, the toolkit's own launcher) with the policy derived from that base policy and verified with two probes, and the child's session is created through it. The manifest gains a `sandbox` block, policy warnings print as `WARNING:` lines, and the `watch:` line becomes the attach-policy form, the only safe way to attach to a sandboxed child (operator discipline). The boundary, the refusals and the platforms are in [sandbox.md](sandbox.md): see [*The boundary*](sandbox.md#the-boundary) and [*Mode C*](sandbox.md#mode-c-a-sandboxed-campaign).
 
 ### What a later failure leaves
 
@@ -139,7 +141,7 @@ stop-child --worktree PATH --reason TEXT [--archive PATH]
 
 ### What it does, in order
 
-1. Captures the child's full pane to `.pm/campaign/pane.txt`.
+1. Captures the child's full pane to `.pm/campaign/pane.txt` (for a dead pane, the placeholder `capture_text` returns).
 2. Prints any reviewer process groups the child's `run.json` files record (read without a token). They run outside the child's tmux server, so verify and kill them by hand: `stop-child` never signals them.
 3. Kills the child's tmux server, which ends the child and every Developer session on it, and prints the reason for the CM to record. It prints `killed tmux server <socket>` only when a re-probe confirms no server remains (and then removes the server's socket file, best effort, since tmux itself never does); otherwise it prints `tmux server <socket> still has sessions: …` and exits 2.
 4. With `--archive`, archives the child (below).
@@ -199,7 +201,7 @@ The brief:
 
 - The `## Exclusions` section is present and not empty (`- none` accepted), as `launch-child` requires.
 - The committed policy file's SHA-256 matches its pin, hashed from the blob's bytes.
-- `setup.sh` is present, non-blank and matches its SHA-256; it is then run in a throwaway detached worktree of the integration head with the code `launch-child --setup` uses, which must leave the tree clean, and only after every integrity check passed.
+- `setup.sh` is present, non-blank and matches its SHA-256; it is then run in a throwaway detached worktree of the integration head with the code `launch-child --setup` uses, which must leave the tree clean, and only once the checks on whether the owner's files can be trusted have passed (the dossier's, the digest's and its place outside the product, among those before it); the sandbox and other pins are checked after it.
 - The other pins, the toolkit pin and the ledger directory are described in [campaign-mode.md](campaign-mode.md#the-dossier) *The dossier* and [*One ledger per campaign*](campaign-mode.md#launching-and-watching-a-child).
 
 The directories:
@@ -221,10 +223,15 @@ The tools:
 
 ### Output and exit codes
 
-One `ok`, `todo`, `FAIL` (with what to do) or `note` line per check. Exits 1 on any failure. The run ends:
+One `ok`, `todo`, `FAIL` (with what to do) or `note` line per check. Any `FAIL` exits 1; otherwise it exits 0. The closing line, for the CM:
 
-- `ready: read brief.md once more as the contract, then run this command again with --commit` (exit 0) when only todos remain;
-- `N problem(s); fix the FAIL lines and run it again` (exit 1) on any `FAIL`;
+- `N check(s) failed; every failure is a question to the owner`;
+- `all checks passed`, with `; no owner digest was compared` when none was.
+
+For the owner (`--owner`):
+
+- `N problem(s); fix the FAIL lines and run it again`;
+- `ready: read brief.md once more as the contract, then run this command again with --commit` when only todos remain;
 - `all checks passed; brief digest <hex>` when nothing is left.
 
 ### `--owner`
@@ -237,7 +244,7 @@ The owner's pre-launch reading, refused with `--digest`, with no setup and no co
 - After its first commit, an untracked or changed `brief.md`, `setup.sh`, `sandbox.json` or dossier file a pin line names: one todo naming them.
 - An absent integration branch. The checks that read its head's tree (the tracked HANDOFF.md, policy file, exclusions, generic pins and setup trial) read the pinned base instead, which must already be a commit with the policy file committed, else a `FAIL`.
 - An absent integration checkout.
-- An absent node worktree parent or results root.
+- An absent node worktree parent, results root or ledger directory (and on Linux, under a pinned sandbox, an absent shared ledger directory).
 - Under a pinned sandbox, `gc.packRefs` or `maintenance.pack-refs.enabled` not `false`.
 
 An uncommitted or changed owner file does not put the owner's files in doubt, so the setup trial runs before the first commit; a digest mismatch or a `setup.sh` not matching its pin still does. A pin mismatch then reads as the owner's action: update the pin to the printed SHA-256, or restore the file; for the toolkit pin, re-pin to the full commit after reading what changed, or check out the pinned commit.
@@ -249,7 +256,7 @@ Needs `--owner`, so it is refused without it and with `--digest`. It first runs 
 1. `git init` of the dossier.
 2. `git config core.excludesFile /dev/null` in it (new, or an existing repository without it).
 3. The integration branch created at the pinned base when absent (`git branch <branch> <base>`), and its checkout (`git worktree add <checkout> <branch>`, then the sparse checkout `launch-child` makes, without the brief's `product:` paths). History still holds them, and outside a sandbox a search in any other full checkout of the product is bound by the prompt text alone.
-4. The node worktree parent and results root.
+4. The node worktree parent, the results root and the ledger directories.
 5. `git config gc.packRefs false` and `git config maintenance.pack-refs.enabled false`, when the brief pins a sandbox.
 6. The dossier's commit. The first is `git add -A` as `Brief: <dossier name>`; later commits stage and commit by path only the owner files that changed (`git add -- <files>`, `git commit -- <files>`), so a new owner file is included and nothing the CM has staged or modified is swept in, and nothing to commit is not an error.
 
@@ -257,7 +264,7 @@ It never touches a checkout path that already exists. It then runs the check aga
 
 ### `--host NAME`
 
-The run a remote host's site agent makes there ([campaign-mode.md](campaign-mode.md#remote-hosts) *Remote hosts*). The node worktree parent and results root are read from that host's `- <NAME> node worktree parent:` and `- <NAME> results root:` lines in the brief's `## Remote hosts` section; every other check is unchanged. It is refused with `--owner` (so with `--commit`) or `--launcher`, which belong to the CM's host.
+The run a remote host's site agent makes there ([campaign-mode.md](campaign-mode.md#remote-hosts) *Remote hosts*). The node worktree parent, results root and ledger directory are read from that host's `- <NAME> node worktree parent:`, `- <NAME> results root:` and `- <NAME> ledger directory:` lines in the brief's `## Remote hosts` section; every other check is unchanged. It is refused with `--owner` (so with `--commit`) or `--launcher`, which belong to the CM's host.
 
 ## dossier
 
@@ -309,7 +316,8 @@ The record, beside whatever each command adds:
 Stopping the delegate:
 
 - It is cancelled when it times out, when it is `stalled` (its wrapper died) and when the command receives SIGINT, SIGTERM or SIGHUP between the launch and the end of the run. A signal ignored on entry, as under `nohup`, stays ignored.
-- A cancel that fails is reported: only then may the delegate still be running.
+- A cancel that fails is reported, and the delegate may still be running. A stall whose process cannot be found is reported as such: nothing was cancelled.
+- A failure to record the status cancels the delegate too.
 
 Failure:
 

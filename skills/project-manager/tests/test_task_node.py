@@ -325,7 +325,7 @@ class RunTaskNodeTests(TaskNodeFixture):
         self.assertEqual(json.loads(self.recorded("status.json"))["state"], "failed")
 
     def test_a_clean_wait_on_a_run_that_did_not_complete_is_no_success(self) -> None:
-        stalled = "the delegate stalled .* and anything left of it was cancelled"
+        stalled = "the delegate stalled .* what was left was cancelled"
         cancelled = "did not complete \\(state=cancelled, returncode=0\\)"
         partial = "Part of a reading.\n"
         for name, state, returncode, report, message in (
@@ -351,6 +351,14 @@ class RunTaskNodeTests(TaskNodeFixture):
 
         with self.assertRaisesRegex(PmError, "stalled .* and cancelling it failed, .*SIGKILL denied"):
             self.run_node()
+
+    def test_a_status_that_cannot_be_recorded_still_cancels_the_delegate(self) -> None:
+        self.configure(report="")
+        with mock.patch.object(plan_review, "_status", side_effect=PmError("no readable entry")):
+            with self.assertRaisesRegex(PmError, "no readable entry"):
+                self.run_node()
+
+        self.assertEqual(self.step_names(), ["init", "launch", "cancel"])
 
     def test_a_usage_limit_is_named(self) -> None:
         self.configure(report="Limit reached.\n", wait_code=1, state="failed", failure_class="limit")

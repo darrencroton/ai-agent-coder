@@ -734,17 +734,20 @@ def hidden_reads(exclusions: Iterable[str], reads: Iterable[tuple[Path, Path]]) 
     or below it). No filesystem access.
 
     An exclusion hides a path when it equals, case aside (`_fold`), a run of
-    the path's components that ends below the root, at the path or at a
-    directory between. One that also matches at or above the root hides
-    nothing there, since `srt` then subtracts the whole root from the deny."""
+    components ending at the path or at a directory above it. The exception is
+    one that matches the root or a directory above it in exactly that
+    spelling: `srt`, which compares these with regard to case, then subtracts
+    the whole root from the deny."""
     reads = list(reads)
     hidden: dict[str, Path] = {}
     for exclusion in exclusions:
-        run = [_fold(part) for part in exclusion.split("/")]
+        run = exclusion.split("/")
+        folded = [_fold(part) for part in run]
         for root, path in reads:
-            parts = [_fold(part) for part in path.parts[1:]]
-            ends = [at + len(run) for at in range(len(parts)) if parts[at : at + len(run)] == run]
-            if ends and min(ends) > len(root.parts) - 1:
+            # `parts` starts with "/", which no exclusion names. A run is keyed by where it ends.
+            runs = {end: path.parts[end - len(run) : end] for end in range(len(run) + 1, len(path.parts) + 1)}
+            subtracted = any(end <= len(root.parts) and list(parts) == run for end, parts in runs.items())
+            if not subtracted and any([_fold(part) for part in parts] == folded for parts in runs.values()):
                 hidden[exclusion] = path
                 break
     return hidden
@@ -766,8 +769,9 @@ def blinded_reads(exclusions: Iterable[str], *, worktree: Path, node_dir: Path, 
     skills = toolkit / "skills"
     required = {
         worktree: (".pm/campaign/launcher.md", ".pm/campaign/exclusions.md", ".pm/runs"),
-        node_dir: ("plan.md",),
-        common: ("config", "objects", "refs"),
+        node_dir: ("plan.md", "policy.json"),
+        # The last is where the child's run state lies.
+        common: ("config", "objects", "refs", "worktrees/<node>/pm/<run>/slices"),
     }
     reads = [(root, root / name) for root, names in required.items() for name in names]
     reads += [
@@ -776,9 +780,11 @@ def blinded_reads(exclusions: Iterable[str], *, worktree: Path, node_dir: Path, 
             "project-manager/scripts/pm.py",
             "project-manager/scripts/pm_lib",
             "project-manager/references",
-            "orchestrator/scripts/delegate_jobs.py",
         )
     ]
+    # Outside every grant: `product: bin` or `product: lib` would take away the interpreter, git and tmux.
+    tools = [sys.executable, os.__file__, *filter(None, map(shutil.which, ("git", "tmux")))]
+    reads += [(Path("/"), Path(os.path.realpath(tool))) for tool in tools]
     hidden = hidden_reads(exclusions, reads)
     if not hidden:
         return None

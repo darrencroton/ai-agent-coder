@@ -1372,11 +1372,12 @@ class TestSandboxLaunchRefusals(SandboxLaunchTestCase):
         )
 
     def test_an_exclusion_hiding_what_the_child_must_read_is_refused_naming_both(self) -> None:
-        self.write_brief(None, exclusions="- product: campaign")
+        self.write_brief(None, exclusions="- product: campaign\n- product: bin")
         with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):  # where the deny exists
             self.assert_refused(
                 self.launch_argv(self.harness) + ["--sandbox", str(self.policy)],
                 f"`product: campaign` hides {self.worktree.resolve() / '.pm/campaign/launcher.md'}",
+                f"`product: bin` hides {os.path.realpath(sys.executable)}",
                 "name a more specific path",
             )
 

@@ -672,6 +672,7 @@ class TestHiddenReads(unittest.TestCase):
             "the root itself": ("wt", None),
             "a directory above the root": ("work", None),
             "a name also below a matched root": ("nodes", None),
+            "a directory above the root, in another case": ("Work", launcher),
             "part of a name": ("camp", None),
             "components out of order": ("campaign/.pm", None),
         }

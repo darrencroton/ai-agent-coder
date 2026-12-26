@@ -277,7 +277,7 @@ class ReviewPlanLaunchTests(PlanReviewFixture):
     def test_a_clean_result_from_a_run_that_did_not_complete_is_no_review(self) -> None:
         # `wait` exits 0 for both states.
         for state, message in (
-            ("stalled", "the delegate stalled .* cancelled; the report is at"),
+            ("stalled", "the delegate stalled .* no process of it was found to cancel; the report is at"),
             ("cancelled", "state=cancelled, returncode=0.*the report is at"),
         ):
             with self.subTest(state):

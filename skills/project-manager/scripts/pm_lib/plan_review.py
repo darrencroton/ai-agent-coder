@@ -168,7 +168,9 @@ class DelegateRun:
         if self.cause == "timeout":
             return f"{what} and was cancelled"
         if self.cause == "stall":
-            return f"{what} and anything left of it was cancelled"
+            # `cancel` signals only a process it can identify, and leaves the state as it was when it found none.
+            left = "no process of it was found to cancel" if self.state == "stalled" else "what was left was cancelled"
+            return f"{what}; {left}"
         if self.state == "completed":
             return f"{what}; the delegate had already finished"
         return f"{what} and the delegate was cancelled"
@@ -397,9 +399,9 @@ def run_delegate(
     running) and when the command is told to stop between the launch and the
     end of the wait (`_interruptions`).
 
-    A failing init, launch or status, and a failing extract of a `completed`
-    delegate, raise PmError; so does an interruption that took the launch step
-    down with it. A delegate that failed, was stopped or reported nothing does
+    A failing init, launch or status (the delegate is then cancelled, best
+    effort), and a failing extract of a `completed` delegate, raise PmError; so
+    does a signal that took the launch step down. A delegate that failed, was stopped or reported nothing does
     not: what happened is returned for the caller to judge and word. Any other
     state can end with no output at all, which `extract` reports as an error.
     """
@@ -451,16 +453,21 @@ def run_delegate(
         launched = step("launch", *launch, check=False)
         if launched.returncode != 0:
             failure = _step_failure("launch", launched)
-            if not interruption.received:
+            if not interruption.received and launched.returncode >= 0:
                 raise PmError(f"{where}: {failure}")
             # The interruption reached the launch step itself: stop whatever it got as far as starting.
             cancel = step("cancel", *selected, check=False)
             outcome = "" if cancel.returncode == 0 else f"; {_step_failure('cancel', cancel)}"
             raise PmError(f"{where}: the command was interrupted during the launch: {failure}{outcome}")
-        record_status()
-        waited = step("wait", *selected, "--timeout", f"{timeout:g}", check=False, started=interruption.watch)
-        interrupted = interruption.received
-        status = record_status()
+        try:
+            record_status()
+            waited = step("wait", *selected, "--timeout", f"{timeout:g}", check=False, started=interruption.watch)
+            interrupted = interruption.received
+            status = record_status()
+        except (PmError, OSError):
+            # Whether it still runs is unknown, and nothing after this would stop it.
+            step("cancel", *selected, check=False)
+            raise
         if interrupted:
             cause = "interruption"
         elif status.get("state") == "stalled":
