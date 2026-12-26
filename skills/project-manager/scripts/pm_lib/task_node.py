@@ -11,9 +11,10 @@ second invocation writes over it.
 It reads nothing into the report. The command asks for no output format of its
 own: the task file says what it wants, the report is whatever came back, and
 judging it is the CM's (VISION principle 2). It succeeds only when the
-orchestrator records the delegate `completed` with an answer that was not read
-from its stderr; everything else is an error, so a run that failed, timed out,
-stalled or came back empty can never read as a finished reading.
+orchestrator records the delegate `completed` with an answer read from its
+standard output or its session record; everything else is an error, so a run
+that failed, timed out, stalled or came back empty can never read as a
+finished reading.
 """
 
 from __future__ import annotations
@@ -34,9 +35,9 @@ _ARTIFACT_DIR = ".orchestrator"
 # contract is set: the task file says what it wants.
 _EXPECTED_OUTPUT = "What the TASK above asks for, in the form that task asks for it."
 
-# The `extract` sources that are the delegate's stderr: a warning or a progress
-# log there is not an answer.
-_STDERR_SOURCES = frozenset({"errfile", "errfile_sections", "errfile_result"})
+# The `extract` sources that are answers. Any other, its stderr among them, is
+# not one: a warning or a progress log there is no reading.
+_ANSWER_SOURCES = frozenset({"outfile", "claude_session", "codex_session"})
 
 # The orchestrator's label shape allows only lowercase letters, digits and
 # hyphens in each part.
@@ -186,7 +187,7 @@ def run_task_node(
         )
     # The request declares no SECTION: contract, so the orchestrator calls a
     # clean exit `incomplete` only when it printed nothing.
-    no_answer = run.source in _STDERR_SOURCES or not run.report_text.strip()
+    no_answer = run.source not in _ANSWER_SOURCES or not run.report_text.strip()
     if run.state == "incomplete" or (run.state == "completed" and no_answer):
         if not run.report.exists():
             raise PmError(f"{where}: the run is empty, the delegate reported nothing; no report came back")

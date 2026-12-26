@@ -368,7 +368,9 @@ def run_delegate(
     PmError. A delegate that failed, timed out or reported nothing does not:
     what happened is returned for the caller to judge and word. With
     `read_source`, the report is read through `extract --json` and the result
-    says which of the delegate's outputs it came from.
+    says which of the delegate's outputs it came from, and a failing extract
+    raises only for a delegate also recorded `completed`, since a `stalled`
+    or `cancelled` one can end a clean wait with no output at all.
     """
     policy_file = record / POLICY_FILE
     request_file = record / "request.json"
@@ -422,7 +424,7 @@ def run_delegate(
         "--label",
         label,
         *(("--json",) if read_source else ()),
-        check=waited.returncode == 0,
+        check=waited.returncode == 0 and (not read_source or status.get("state") == "completed"),
     )
     report_text = extracted.stdout if extracted.returncode == 0 else ""
     source = None

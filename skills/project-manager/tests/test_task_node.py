@@ -307,18 +307,24 @@ class RunTaskNodeTests(TaskNodeFixture):
         self.assertEqual(json.loads(self.recorded("status.json"))["state"], "failed")
 
     def test_a_clean_wait_on_a_run_that_did_not_complete_is_no_success(self) -> None:
-        for state, returncode, message in (
-            ("stalled", None, "state=stalled.*may still be running"),
-            ("cancelled", 0, "did not complete \\(state=cancelled, returncode=0\\)"),
+        stalled = "state=stalled.*may still be running"
+        cancelled = "did not complete \\(state=cancelled, returncode=0\\)"
+        partial = "Part of a reading.\n"
+        for name, state, returncode, report, message in (
+            ("stalled", "stalled", None, partial, f"{stalled}; the report is at"),
+            ("cancelled", "cancelled", 0, partial, f"{cancelled}; the report is at"),
+            ("silent-stall", "stalled", None, "", f"{stalled}; no report came back"),
+            ("silent-cancel", "cancelled", 0, "", f"{cancelled}; no report came back"),
         ):
-            with self.subTest(state):
-                self.configure(report="Part of a reading.\n", state=state, returncode=returncode)
-                record = self.dossier / "tasks" / state
+            with self.subTest(name):
+                self.configure(report=report, state=state, returncode=returncode)
+                record = self.dossier / "tasks" / name
 
-                with self.assertRaisesRegex(PmError, f"{message}; the report is at"):
+                with self.assertRaisesRegex(PmError, message):
                     self.run_node(record=record)
 
-                self.assertEqual((record / "report.md").read_text(encoding="utf-8"), "Part of a reading.\n")
+                written = record / "report.md"
+                self.assertEqual(written.read_text(encoding="utf-8") if written.exists() else "", report)
 
     def test_a_delegate_that_finished_after_the_wait_gave_up_is_said_to_have(self) -> None:
         self.configure(report="Just too late.\n", wait_code=1)
@@ -330,7 +336,7 @@ class RunTaskNodeTests(TaskNodeFixture):
         self.assertEqual(self.recorded("report.md"), "Just too late.\n")
 
     def test_an_answer_read_from_stderr_is_an_empty_run_that_keeps_the_text(self) -> None:
-        for source in ("errfile", "errfile_sections", "errfile_result"):
+        for source in ("errfile", "errfile_sections", "errfile_result", "a_source_added_later"):
             with self.subTest(source):
                 self.configure(report="warning: something\n", source=source)
                 record = self.dossier / "tasks" / source
