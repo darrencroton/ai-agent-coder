@@ -142,6 +142,17 @@ class BuildTaskNodeTests(TaskNodeFixture):
         self.assertIn("by any other route", constraints)
         self.assertNotIn("SECTION:", request["expected_output"] + constraints)
 
+    def test_a_file_under_a_product_exclusion_is_refused(self) -> None:
+        (self.dossier / "brief.md").write_text("## Exclusions\n- product: README.md\n", encoding="utf-8")
+        with self.assertRaisesRegex(PmError, "--file README.md is excluded .*`product: README.md`"):
+            self.build()
+        (self.dossier / "brief.md").write_text("## Exclusions\n- product: private\n", encoding="utf-8")
+        (self.repo / "private").mkdir()
+        self.excerpt = self.repo / "private" / "notes.md"
+        self.excerpt.write_text("x\n", encoding="utf-8")
+        with self.assertRaisesRegex(PmError, "--inline .*notes.md is excluded"):
+            self.build()
+
     def test_an_inline_file_keeps_its_trailing_whitespace(self) -> None:
         for content in ("a\tb\t\n\n\n", "a\tb\t", "line\r\n"):
             with self.subTest(content=content):

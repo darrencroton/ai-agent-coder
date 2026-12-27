@@ -206,7 +206,9 @@ class TestLoadBasePolicy(TempDirTestCase):
     def test_a_grant_above_or_inside_the_tmux_socket_directory_is_refused(self) -> None:
         directory = sessions.socket_path("x").parent
         for entry, relation in ((directory.parent, "is an ancestor of"), (directory / "inner", "is inside")):
-            with self.subTest(entry=entry):
+            # A toolkit checkout under /tmp would be refused first, as a grant above it.
+            toolkit = mock.patch.object(sandbox, "toolkit_root", return_value=Path("/nonexistent/toolkit"))
+            with self.subTest(entry=entry), toolkit:
                 self.assertRefused(
                     self._write(self._policy_with_write(str(entry))), "the tmux socket directory", relation
                 )
@@ -697,6 +699,42 @@ class TestBriefProductExclusions(unittest.TestCase):
         )
         self.assertEqual(sandbox.brief_product_exclusions(brief), ["docs/dev", "secret.env"])
         self.assertEqual(sandbox.brief_product_exclusions("# Brief\n\n## Budgets\n- max_parallel: 1\n"), [])
+
+    def test_a_line_that_looks_like_an_item_but_is_not_one_is_refused_and_prose_is_not(self) -> None:
+        for line in (
+            "1. product: x",
+            "- **product:** x",
+            "- `product: x`",
+            "product: x",
+            "- product paths: x",
+            "  * _Products_ : x",
+        ):
+            with self.subTest(line=line), self.assertRaises(PmError) as caught:
+                sandbox.brief_product_exclusions(f"## Exclusions\n{line}\n")
+            self.assertIn(repr(line.strip()), str(caught.exception))
+            self.assertIn("- product: docs/dev", str(caught.exception))
+        prose = "## Exclusions\n- The product's docs: keep out\n- Production data: none\n- no product: here\n"
+        self.assertEqual(sandbox.brief_product_exclusions(prose), [])
+
+    def test_a_section_that_would_be_read_only_in_part_is_refused(self) -> None:
+        for brief, said in (
+            ("## Exclusions\n- none\n## Exclusions\n- product: a\n", "more than one"),
+            ("## Exclusions\n```\n## x\n```\n- product: a\n", "code fence"),
+        ):
+            with self.subTest(said=said), self.assertRaisesRegex(PmError, said):
+                sandbox.brief_product_exclusions(brief)
+
+    def test_a_path_at_or_below_an_exclusion_is_found_by_component_through_links(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp).resolve()
+            (repo / "docs/dev").mkdir(parents=True)
+            (repo / "alias").symlink_to("docs/dev")
+            for path in ("docs/dev", "docs/dev/a.md", "alias/a.md", str(repo / "docs/dev/a.md")):
+                with self.subTest(path=path):
+                    self.assertEqual(sandbox.excluding_path(path, repo, ["docs/dev"]), "docs/dev")
+            for path in ("docs", "docs/devel/a.md", "docs/dev/../a.md"):
+                with self.subTest(path=path):
+                    self.assertIsNone(sandbox.excluding_path(path, repo, ["docs/dev"]))
 
     def test_a_path_that_is_not_one_relative_path_is_refused_naming_its_line(self) -> None:
         for item in ("- product: /Users/me/repo/docs/dev", "- product: docs/../secrets", "- product: docs/*"):

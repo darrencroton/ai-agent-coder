@@ -158,6 +158,8 @@ Successful launches preserve the schema-v3 request, policy, rendered prompt, res
 
 A clean exit is not taken as success on its own. When the request declared a `SECTION:` output contract, output with no `SECTION:` block makes the delegate `incomplete`. When it declared none, output that is empty makes it `incomplete`, and short output (up to 1000 characters) that matches a usage-limit or login phrase makes it `failed`. In both cases `status` names such a phrase as `failure_class` `limit` or `auth` (otherwise `null`); the phrase tables are a heuristic over harness text, kept identical to the PM review command's, and longer output is always the delegate's own report. `wait` exits non-zero on either state.
 
+`cancel` signals the wrapper and the delegate's process group, and once those it tracks are gone SIGKILLs what is left of that group (only one whose leader it identified as this delegate's when it began); it fails when a live member remains after a short wait.
+
 Every manifest entry carries `session_id`, using a launch-bound value where ownership can be established and `null` otherwise. `status` and `activity` expose that ID. Activity is source-labelled for all five harnesses: owned transcript/session-store evidence is preferred where available, while captured output is the universal fallback so a live process is never silently unmonitored.
 
 Default slices may fall back to a documented Developer self-audit. A plan that asks for independent review (`Independent audit required: yes`) deserves separate read-only delegate launches for drift audit and code review; if none can be launched, stop and report rather than self-audit.

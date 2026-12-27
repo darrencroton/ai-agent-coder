@@ -255,6 +255,71 @@ def signal_tracked_child(entry: dict[str, Any], requested_signal: int) -> bool:
     return True
 
 
+# How long `kill_leftover_group` goes on signalling a group with a live member.
+GROUP_KILL_WAIT_SECONDS = 2.0
+
+
+def tracked_child_group(entry: dict[str, Any]) -> tuple[int, str] | None:
+    """(pgid, launch identity) of the process group the tracked child leads, or
+    None when the child cannot be identified as this delegate's."""
+    if not tracked_child_running(entry):
+        return None
+    status = read_json(Path(str(entry["status_file"])))
+    child_pid = int(status.get("child_pid") or 0)
+    try:
+        if child_pid <= 0 or os.getpgid(child_pid) != child_pid:
+            return None
+    except ProcessLookupError:
+        return None
+    return child_pid, str(status["child_identity"])
+
+
+def group_has_live_member(pgid: int) -> bool:
+    """Whether the group holds a process that is not a zombie; True when `ps`
+    cannot say. `killpg` alone cannot tell: it succeeds on Linux, and raises
+    EPERM on macOS, for a group of dead members not yet reaped."""
+    result = subprocess.run(["ps", "-A", "-o", "pgid=", "-o", "stat="], check=False, capture_output=True, text=True)
+    if result.returncode != 0:
+        return True
+    rows = (line.split() for line in result.stdout.splitlines())
+    return any(row[0] == str(pgid) and not row[1].startswith("Z") for row in rows if len(row) == 2)
+
+
+def kill_leftover_group(pgid: int, identity: str) -> bool:
+    """SIGKILL the group `pgid` until it has no live member, for at most
+    `GROUP_KILL_WAIT_SECONDS`; False when one remains.
+
+    The signal is repeated because on macOS one `killpg` can miss a child that
+    a member is forking at that moment. The id cannot be reused while the group
+    has a member, so a process with another identity under it means the group
+    is gone, and it is not signalled.
+    """
+    deadline = time.monotonic() + GROUP_KILL_WAIT_SECONDS
+    while True:
+        if process_identity(pgid) not in (None, identity):
+            return True
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass  # EPERM: only dead members, or members that may not be signalled
+        if not group_has_live_member(pgid):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+
+
+def kill_leftover_groups(groups: dict[str, tuple[int, str]]) -> dict[str, str]:
+    """Kill what is left of each label's group; the labels with a survivor."""
+    return {
+        label: f"process group {pgid} still has a live member"
+        for label, (pgid, identity) in groups.items()
+        if not kill_leftover_group(pgid, identity)
+    }
+
+
 def mark_cancelled_entry(entry: dict[str, Any], *, forced: bool, returncode: int) -> None:
     """Persist a terminal cancellation after all tracked processes are gone."""
     status_file = Path(str(entry.get("status_file") or ""))
@@ -1340,6 +1405,12 @@ def command_extract(args: argparse.Namespace) -> int:
     return 0
 
 
+def _raise_cancel_errors(errors: dict[str, str]) -> None:
+    if errors:
+        details = "; ".join(f"{label}: {detail}" for label, detail in sorted(errors.items()))
+        raise DelegateJobsError(f"Unable to cancel every selected delegate: {details}")
+
+
 def command_cancel(args: argparse.Namespace) -> int:
     run_dir = resolve_run_dir(args.run_dir)
     manifest = load_manifest(run_dir)
@@ -1347,12 +1418,19 @@ def command_cancel(args: argparse.Namespace) -> int:
 
     requested_labels: set[str] = set()
     signal_errors: dict[str, str] = {}
+    # Noted before any signal, while the leader can still be identified: a
+    # member that ignores SIGTERM outlives it.
+    groups: dict[str, tuple[int, str]] = {}
     for entry in entries:
         label = str(entry["label"])
         wrapper_running = tracked_wrapper_running(entry)
         child_running = tracked_child_running(entry)
         if wrapper_running or child_running:
             requested_labels.add(label)
+        # Before the wrapper is signalled: it forwards SIGTERM to the child.
+        group = tracked_child_group(entry) if child_running else None
+        if group is not None:
+            groups[label] = group
         if wrapper_running:
             try:
                 os.kill(int(entry["pid"]), signal.SIGTERM)
@@ -1375,8 +1453,9 @@ def command_cancel(args: argparse.Namespace) -> int:
             # A denied individual signal is not terminal if another owned
             # process completed cleanup and every tracked identity is gone.
             signal_errors.clear()
+            signal_errors.update(kill_leftover_groups(groups))
             for entry in current_entries:
-                if str(entry["label"]) in requested_labels:
+                if str(entry["label"]) in requested_labels and str(entry["label"]) not in signal_errors:
                     status_path = Path(str(entry["status_file"]))
                     status = read_json(status_path) if status_path.is_file() else {}
                     if status.get("state") not in {"completed", "cancelled", "failed"}:
@@ -1387,6 +1466,7 @@ def command_cancel(args: argparse.Namespace) -> int:
             else:
                 for status in statuses:
                     print(f"{status['label']}: state={status['state']} returncode={status['returncode']}")
+            _raise_cancel_errors(signal_errors)
             return 0
         time.sleep(args.interval)
 
@@ -1400,15 +1480,14 @@ def command_cancel(args: argparse.Namespace) -> int:
                 signal_errors.pop(label, None)
             except PermissionError as exc:
                 signal_errors[label] = f"SIGKILL denied: {exc}"
+    signal_errors.update(kill_leftover_groups(groups))
     statuses = [delegate_status(entry) for entry in remaining]
     if args.json:
         print(json.dumps(statuses, indent=2, sort_keys=True))
     else:
         for status in statuses:
             print(f"{status['label']}: state={status['state']} pid={status['pid']}")
-    if signal_errors:
-        details = "; ".join(f"{label}: {detail}" for label, detail in sorted(signal_errors.items()))
-        raise DelegateJobsError(f"Unable to cancel every selected delegate: {details}")
+    _raise_cancel_errors(signal_errors)
     return 0 if not any(status["running"] for status in statuses) else 1
 
 

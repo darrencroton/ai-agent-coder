@@ -406,7 +406,10 @@ def campaign_preflight(
     brief_path = dossier / "brief.md"
     if not brief_path.is_file():
         raise PmError(f"no brief.md in {dossier}")
-    brief = brief_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        brief = brief_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PmError(f"the dossier's brief could not be read: {brief_path} ({exc})") from exc
 
     # `integrity` is false once the owner's files or the digest are in doubt; the setup trial reads it.
     # `commit_todo` is appended last: its action runs last.
@@ -954,7 +957,12 @@ def _check_exclusions(report: _Report, repo: Path, brief: str, tree: str, exclus
         )
     else:
         paths = exclusions.paths
-        report.ok(f"exclusions: {len(paths)} product path(s)" if paths else "exclusions: none")
+        if paths:
+            report.ok(f"exclusions: {len(paths)} product path(s)")
+        elif sandbox._NONE_ONLY.fullmatch(sandbox.brief_exclusions_text(brief)):
+            report.ok("exclusions: none")
+        else:
+            report.ok("exclusions: 0 product paths; the section's text reaches the seats as a prompt rule only")
         for path in paths:
             report.note(f"exclusions: {sandbox.exclusion_note(path)}")
             if tree and git_ops.git_result(repo, "cat-file", "-e", f"{tree}:{path}")[0] != 0:

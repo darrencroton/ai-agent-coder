@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1965,6 +1966,67 @@ class DelegateContractTests(unittest.TestCase):
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=5)
+
+    def test_cancel_kills_a_group_member_that_ignores_sigterm(self):
+        # The member reports ready only once SIGTERM is ignored; its leader takes the default and dies.
+        member = (
+            "import os, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+            "open(sys.argv[1] + '.part', 'w').write(str(os.getpid())); os.rename(sys.argv[1] + '.part', sys.argv[1]);"
+            "time.sleep(60)"
+        )
+        leader = (
+            "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]]);"
+            "time.sleep(60)"
+        )
+
+        def alive(pid):
+            ps = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True)
+            return bool(ps.stdout.strip()) and not ps.stdout.strip().startswith("Z")
+
+        for index, wrapper_dead in enumerate((False, True), start=1):
+            with self.subTest(wrapper_dead=wrapper_dead):
+                label = f"0{index}-opencode-group"
+                ready = self.run_dir / f"{label}-ready"
+                launched = delegate_jobs.start_tracked_delegate(
+                    self.run_dir, label, [sys.executable, "-c", leader, member, str(ready)], cwd=self.repo
+                )
+                pid = None
+                try:
+                    deadline = time.monotonic() + 30
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    pid = int(ready.read_text())
+                    if wrapper_dead:
+                        os.kill(launched["pid"], signal.SIGKILL)
+                        os.waitpid(launched["pid"], 0)
+                    args = mock.Mock(run_dir=str(self.run_dir), label=label, timeout=10.0, interval=0.05, json=True)
+
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(delegate_jobs.command_cancel(args), 0)
+
+                    deadline = time.monotonic() + 10
+                    while alive(pid) and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertFalse(alive(pid), "the member that ignores SIGTERM outlived the cancel")
+                finally:
+                    if pid is not None and alive(pid):
+                        os.kill(pid, signal.SIGKILL)
+
+    def test_cancel_fails_when_a_group_member_survives(self):
+        entry = {"label": "01-opencode-stuck", "pid": 99999999, "status_file": str(self.run_dir / "s.json")}
+        manifest = delegate_jobs.ensure_manifest(self.run_dir)
+        manifest["delegates"][entry["label"]] = {**entry, "outfile": "o", "errfile": "e"}
+        delegate_jobs.save_manifest(self.run_dir, manifest)
+        args = mock.Mock(run_dir=str(self.run_dir), label=None, timeout=1.0, interval=0.05, json=True)
+        with (
+            mock.patch.object(delegate_jobs, "tracked_child_running", side_effect=[True, False]),
+            mock.patch.object(delegate_jobs, "tracked_child_group", return_value=(99999998, "then")),
+            mock.patch.object(delegate_jobs, "signal_tracked_child"),
+            mock.patch.object(delegate_jobs, "kill_leftover_group", return_value=False),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            with self.assertRaisesRegex(delegate_jobs.DelegateJobsError, "still has a live member"):
+                delegate_jobs.command_cancel(args)
 
     def test_cancel_attempts_remaining_delegates_after_one_permission_failure(self):
         delegate_jobs.ensure_manifest(self.run_dir)

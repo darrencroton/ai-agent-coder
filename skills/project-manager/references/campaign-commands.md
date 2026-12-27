@@ -56,7 +56,7 @@ The Exclusions, setup-pin and budget refusals come first. The command then makes
 
 ### What the dossier brief governs
 
-- `## Exclusions` must exist and not be empty (`- none` is accepted), or the launch is refused before anything is created, naming the brief.
+- `## Exclusions` must exist and not be empty (`- none` is accepted), and its product exclusions must be written as [dossier-template.md](dossier-template.md) gives them, or the launch is refused before anything is created, naming the brief.
 - When `## Worktree setup` declares `setup.sh`, `--setup` is required and must be the pinned file.
 - The brief must name this host's ledger directory (with `--host NAME`, that remote host's), and `--ledger-dir` must be it. The rules for that directory, the child's `PM_LEDGER_DIR` and what a sandboxed child may write and read there are in [campaign-mode.md](campaign-mode.md#launching-and-watching-a-child) *One ledger per campaign*.
 - The `- Plan-node budgets:` line gives the `budget:` lines printed after the launch, a `WARNING:` when the launch reaches a limit, and a refusal when it would pass one without `--budget-raise D<n>`; how the count is made, what that option must name and where it is recorded are in [campaign-mode.md](campaign-mode.md#the-loop-and-its-rules) *Budgets*.
@@ -199,7 +199,7 @@ The product repository:
 
 The brief:
 
-- The `## Exclusions` section is present and not empty (`- none` accepted), as `launch-child` requires.
+- `brief.md` is valid UTF-8, and its `## Exclusions` section is present, not empty (`- none` accepted) and read as `launch-child` reads it.
 - The committed policy file's SHA-256 matches its pin, hashed from the blob's bytes.
 - `setup.sh` is present, non-blank and matches its SHA-256; it is then run in a throwaway detached worktree of the integration head with the code `launch-child --setup` uses, which must leave the tree clean, and only once the checks on whether the owner's files can be trusted have passed (the dossier's, the digest's and its place outside the product, among those before it); the sandbox and other pins are checked after it.
 - The other pins, the toolkit pin and the ledger directory are described in [campaign-mode.md](campaign-mode.md#the-dossier) *The dossier* and [*One ledger per campaign*](campaign-mode.md#launching-and-watching-a-child).
@@ -305,7 +305,8 @@ Both run one read-only delegate through the orchestrator's `delegate_jobs.py`, a
 
 The request:
 
-- Its context opens with the brief's `## Exclusions` text under one wording, which tells the delegate that a path on the `CM only:` line is excluded for it too. A dossier whose brief has no such section is refused before anything is launched.
+- Its context opens with the brief's `## Exclusions` text under one wording, which tells the delegate that a path on the `CM only:` line is excluded for it too. A dossier whose brief has no such section, or whose product exclusions `launch-child` would refuse, is refused before anything is launched.
+- No file at or below one of the brief's `product:` paths, compared after resolving symbolic links, is handed to the delegate: `review-plan` leaves such a surface file out, and `task-node` refuses such a `--file` or `--inline` before launching.
 - Its constraints forbid deleting or moving any file and reading what the Exclusions name. The toolkit puts them in the request (mechanical); that the delegate keeps to them is a prompt rule, and how far the harness enforces read-only is the orchestrator's access-mode contract.
 - The whole prompt, embedded skills included, travels in the harness's command line, so one that is too long fails at launch, saying so (128 KB on Linux, about 1 MB on macOS). `review-plan` spends about 35 KB of it before the plan, its cited decisions, and the last round's report and dispositions.
 
@@ -363,7 +364,7 @@ task-node --record DIR --repo PATH --seat "TOOL MODEL [EFFORT]" --task FILE
 ### What it refuses before launching anything
 
 - A `--record` directory that is not new or empty, or not inside a dossier (the dossier being its git top level), so no earlier record is overwritten.
-- A dossier whose brief has no `## Exclusions` text, as `review-plan` does.
+- A dossier whose brief `review-plan` would refuse, or a `--file` or `--inline` under a `product:` path ([shared](#what-review-plan-and-task-node-share)).
 
 ### The request
 

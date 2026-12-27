@@ -140,6 +140,11 @@ class BuildRoundTests(PlanReviewFixture):
         self.assertTrue(request["task"].startswith("Round 2: review the revised c01 plan"))
         self.assertNotIn("Do not re-raise these dispositioned items: none.", request["constraints"])
 
+    def test_a_surface_file_under_a_product_exclusion_is_not_handed_to_the_reviewer(self) -> None:
+        (self.dossier / "brief.md").write_text("## Exclusions\n- product: src\n", encoding="utf-8")
+        _policy, request = self.build(1)
+        self.assertEqual(request["files"], [])
+
     def test_every_round_opens_with_the_briefs_exclusions_and_forbids_reading_them_and_deleting(self) -> None:
         _policy, request = self.build(1)
         self.assertTrue(

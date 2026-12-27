@@ -284,6 +284,25 @@ class TestPreflight(PreflightTestCase):
         self.assertEqual(self.failures(out), ["setup.sh trial", "brief's Exclusions product: lines name product paths"])
         self.assertIn("'- product: /abs/docs/dev' is absolute", out)
 
+    def test_exclusions_without_product_paths_and_a_brief_that_cannot_be_read_whole(self) -> None:
+        self.write_brief(extra="\n## Exclusions\n- ~/Obsidian\n")
+        self._commit_dossier()
+        code, out, err = self.preflight()
+        self.assertIn(
+            "ok    exclusions: 0 product paths; the section's text reaches the seats as a prompt rule only\n", out
+        )
+        self.write_brief(extra="\n## Exclusions\n1. product: docs/dev\n")
+        self._commit_dossier()
+        code, out, err = self.preflight()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("brief's Exclusions product: lines name product paths", self.failures(out))
+        with (self.dossier / "brief.md").open("ab") as brief:
+            brief.write(b"\xff\n")
+        self._commit_dossier()
+        code, out, err = self.preflight()
+        self.assertNotEqual(code, 0, out + err)
+        self.assertIn(f"brief could not be read: {(self.dossier / 'brief.md').resolve()}", err)
+
     def test_inside_an_outer_sandbox_exclusions_need_worktree_config_set_outside(self) -> None:
         """Inside a sandbox the repository's config is read-only, so the sparse checkout cannot set it."""
         brief = (self.dossier / "brief.md").read_text(encoding="utf-8")

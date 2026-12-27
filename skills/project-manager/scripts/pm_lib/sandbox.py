@@ -101,6 +101,7 @@ from typing import Any, Callable, Iterable, Literal
 from . import PmError
 from . import git_ops
 from . import ledger
+from . import plan as plan_mod
 from . import pm_paths
 from . import sessions
 from . import state as state_mod
@@ -155,6 +156,10 @@ _NONE_ONLY = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)?none\s*", re.I)
 # `launch-child` enforces (`brief_product_exclusions`).
 _EXCLUSIONS_SECTION = re.compile(r"^##\s+Exclusions\s*$(.*?)(?=^##\s|\Z)", re.M | re.S | re.I)
 _PRODUCT_ITEM = re.compile(r"^\s*[-*+]\s+product:(.*)$", re.I)
+# A line that opens like a `product:` item, under any list marker, number,
+# emphasis or backticks: one that is not an item would be read as free text.
+_PRODUCT_LIKE = re.compile(r"^[ \t]*(?:(?:[-*+_`]|\d+[.)])[ \t]*)*product(?:s|[ \t]+paths?)?[ \t*_`]*:", re.I)
+_EXCLUSIONS_HEADING = re.compile(r"^##\s+Exclusions\s*$", re.M | re.I)
 # Characters that would make an exclusion a pattern, to `git sparse-checkout`
 # or to `srt`, rather than the one path the owner named.
 _EXCLUSION_PATTERN_CHARS = re.compile(r"[*?\[\]\\]")
@@ -2403,14 +2408,31 @@ def brief_product_exclusions(text: str) -> list[str]:
     or `..` component (git would match no path, or one outside the
     product), or a pattern character (`*`, `?`, `[`, `]`, a backslash) or
     control character, which either reader would take as a pattern.
+
+    A path the owner wrote must not be dropped unread either, so PmError too
+    for a line that opens like a `product:` item without being one, a second
+    `## Exclusions` heading (only the first section is read) and a section
+    that ends inside a code fence (a `## ` line in the fence cut it short).
     """
     match = _EXCLUSIONS_SECTION.search(text)
     if match is None:
         return []
+    if len(_EXCLUSIONS_HEADING.findall(text)) > 1:
+        raise PmError("the brief has more than one ## Exclusions heading, and only the first is read; merge them")
+    if plan_mod.mask_fenced_blocks(match.group(1))[1]:
+        raise PmError(
+            "the brief's ## Exclusions section ends inside an open code fence, so a `## ` line in the fence cuts it"
+            " short; close the fence and take any such line out of it"
+        )
     paths: list[str] = []
     for line in match.group(1).splitlines():
         item = _PRODUCT_ITEM.match(line)
         if item is None:
+            if _PRODUCT_LIKE.match(line):
+                raise PmError(
+                    f"the brief's ## Exclusions line {line.strip()!r} is not read as a product exclusion; write each"
+                    " as a list item of its own, such as `- product: docs/dev`"
+                )
             continue
         path, fault = _product_path(item.group(1))
         if fault is not None:
@@ -2421,6 +2443,18 @@ def brief_product_exclusions(text: str) -> list[str]:
         if path not in paths:
             paths.append(path)
     return paths
+
+
+def excluding_path(path: Path | str, repo: Path, exclusions: Iterable[str]) -> str | None:
+    """The first of a brief's product `exclusions` that `path` (absolute, or
+    relative to `repo`) is or lies below; None when there is none. Both are
+    resolved through symbolic links and compared component by component, by
+    identity (`_relation`)."""
+    target = (repo / Path(path).expanduser()).resolve()
+    for exclusion in exclusions:
+        if _relation((repo / exclusion).resolve(), target) in ("is", "is an ancestor of"):
+            return exclusion
+    return None
 
 
 def brief_output_directories(text: str) -> list[str] | None:
