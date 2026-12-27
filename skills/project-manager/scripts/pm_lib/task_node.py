@@ -58,14 +58,21 @@ def build_task_node(
     and the policy's `plan_path` names the file, which the orchestrator hashes
     at launch and compares.
     """
-    exclusions = plan_review.brief_exclusions(dossier, "a task node")
+    exclusions, excluded = plan_review.brief_exclusions(dossier, "a task node")
+    if sandbox._same(repo, dossier):
+        excluded = []  # the paths are the product repository's, and the delegate is given the dossier
+    files = [name.strip() for name in files]  # as the orchestrator reads them
+    for name in files:
+        _refuse_excluded(name, repo, excluded, "--file")
     task_path = task.expanduser().resolve()
+    _refuse_excluded(task_path, repo, excluded, "--task")
     task_text, task_sha256 = _read_input(task_path, "task file")
     if not task_text.strip():
         raise PmError(f"the task file is empty: {task_path}")
     blocks = [plan_review.exclusions_block(exclusions)]
     for entry in inline:
         path = entry.expanduser().resolve()
+        _refuse_excluded(path, repo, excluded, "--inline")
         text, sha256 = _read_input(path, "inline file")
         blocks.append(_inline_block(f"{path} (SHA-256 {sha256})", text))
 
@@ -183,6 +190,12 @@ def run_task_node(
         outcome = "failed" if run.state == "failed" else "did not complete"
         raise PmError(f"{where}: the delegate {outcome} (state={run.state}, returncode={run.returncode}){run.kept}")
     return run.report
+
+
+def _refuse_excluded(path: Path | str, repo: Path, excluded: list[str], option: str) -> None:
+    exclusion = sandbox.excluding_path(path, repo, excluded)
+    if exclusion is not None:
+        raise PmError(f"{option} {path} is excluded by the brief's `product: {exclusion}`, so no delegate is given it")
 
 
 def _dossier_for(record: Path) -> Path:

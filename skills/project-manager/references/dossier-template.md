@@ -96,7 +96,7 @@ nodes/*/reviews/*/orchestrator/
 - <the owner's choice, or omit this line: no seat deletes a file (no rm, git clean or move to /dev/null); a file that must go is moved aside>
 ```
 
-`## Exclusions` is required: `launch-child` refuses a brief without it or with nothing in it, so a brief that excludes nothing says `- none`. Its whole text, as written, reaches every seat's prompt ([campaign-mode.md](campaign-mode.md) *Nodes*), so a rule every seat must follow, like the no-delete bullet, belongs there. That bullet is a prompt rule: nothing detects or blocks a deletion.
+`## Exclusions` is required: `launch-child` refuses a brief without it or with nothing in it, so a brief that excludes nothing says `- none`. Its whole text, as written, reaches every seat's prompt ([campaign-mode.md](campaign-mode.md) *Nodes*), so a rule every seat must follow, like the no-delete bullet, belongs there. That bullet is a prompt rule: nothing detects or blocks a deletion. A product exclusion is only a list item opening `product:`; so that no path is silently left in, a line that opens like one without being one (`1. product: x`, `**product:** x`, `product paths: x`), a second `## Exclusions` heading and a section that ends inside a code fence are refused.
 
 A rehearsal needs nothing new: it is a copy of the dossier with its own campaign id, and its own branch, directories and ledger as far as the owner wants them apart. Whether the real campaign may read the rehearsal's outputs is the owner's line in *Exclusions*.
 

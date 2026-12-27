@@ -233,7 +233,7 @@ def build_round(
         if not required.is_file():
             raise PmError(f"the node directory has no {required.name}: {required}")
     plan_text = plan_path.read_text(encoding="utf-8")
-    exclusions = brief_exclusions(dossier)
+    exclusions, excluded = brief_exclusions(dossier)
     tool, model, effort = seat
     slug = LABEL_UNSAFE_RE.sub("-", node.lower()).strip("-")
     if not slug:
@@ -296,7 +296,7 @@ def build_round(
         "task": task,
         "context": context,
         "required_skills": ["implementation-plan"],
-        "files": _surface_files(plan_path, repo),
+        "files": _surface_files(plan_path, repo, excluded),
         "constraints": [
             "Review the plan only; do not review or propose code.",
             "Do not build, run make or tests, or write any file.",
@@ -573,8 +573,9 @@ def exclusions_block(exclusions: str) -> str:
     )
 
 
-def brief_exclusions(dossier: Path, carrier: str = "a plan review") -> str:
-    """The dossier brief's `## Exclusions` text, which every delegate's context opens with.
+def brief_exclusions(dossier: Path, carrier: str = "a plan review") -> tuple[str, list[str]]:
+    """The dossier brief's `## Exclusions` text, which every delegate's context opens with,
+    and the product paths it names.
 
     Fails closed: a dossier with no brief, or a brief with no such section, is refused, since a
     delegate commissioned without the exclusions is one that was never told them. `carrier`
@@ -582,12 +583,16 @@ def brief_exclusions(dossier: Path, carrier: str = "a plan review") -> str:
     """
     brief = dossier / sandbox.BRIEF_NAME
     try:
-        text = sandbox.brief_exclusions_text(brief.read_text(encoding="utf-8"))
+        brief_text = brief.read_text(encoding="utf-8")
+        text = sandbox.brief_exclusions_text(brief_text)
+        excluded = sandbox.brief_product_exclusions(brief_text)
     except (OSError, UnicodeDecodeError) as exc:
         raise PmError(f"the dossier's brief could not be read: {brief} ({exc})") from exc
+    except PmError as exc:
+        raise PmError(f"{exc} (in {brief})") from exc
     if not text:
         raise PmError(f"the dossier's brief {brief} has no ## Exclusions section; {carrier} carries it")
-    return text
+    return text, excluded
 
 
 def _cited_decisions(plan_text: str, dossier: Path) -> str:
@@ -615,13 +620,13 @@ def _cited_decisions(plan_text: str, dossier: Path) -> str:
     return "\n\n".join(entries)
 
 
-def _surface_files(plan_path: Path, repo: Path) -> list[str]:
+def _surface_files(plan_path: Path, repo: Path, excluded: list[str]) -> list[str]:
     """The product files the plan's authorized surfaces name that exist now.
 
     The orchestrator refuses a `files` entry that is missing or outside the
     repository, and a plan names files it will create, so only existing
     regular files beneath `repo` are kept; a glob or subtree names no single
-    file and is skipped.
+    file and is skipped, as is one at or below an `excluded` product path.
     """
     files: list[str] = []
     for plan_slice in plan_mod.parse_plan(plan_path):
@@ -634,7 +639,7 @@ def _surface_files(plan_path: Path, repo: Path) -> list[str]:
                 relative = resolved.relative_to(repo).as_posix()
             except ValueError:
                 continue
-            if resolved.is_file() and relative not in files:
+            if resolved.is_file() and relative not in files and not sandbox.excluding_path(entry, repo, excluded):
                 files.append(relative)
     return files
 
