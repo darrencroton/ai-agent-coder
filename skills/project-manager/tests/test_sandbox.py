@@ -708,6 +708,10 @@ class TestBriefProductExclusions(unittest.TestCase):
             "product: x",
             "- product paths: x",
             "  * _Products_ : x",
+            "- [x] product: x",
+            "> - product: x",
+            '- "product: x"',
+            "1.\u00a0product: x",
         ):
             with self.subTest(line=line), self.assertRaises(PmError) as caught:
                 sandbox.brief_product_exclusions(f"## Exclusions\n{line}\n")
@@ -737,7 +741,7 @@ class TestBriefProductExclusions(unittest.TestCase):
                     self.assertIsNone(sandbox.excluding_path(path, repo, ["docs/dev"]))
 
     def test_a_path_that_is_not_one_relative_path_is_refused_naming_its_line(self) -> None:
-        for item in ("- product: /Users/me/repo/docs/dev", "- product: docs/../secrets", "- product: docs/*"):
+        for item in ("- product: /Users/me/repo/docs/dev", "- product: docs/../secrets", "- product: docs/*", "- product: a,b"):
             with self.subTest(item=item), self.assertRaises(PmError) as caught:
                 sandbox.brief_product_exclusions(f"## Exclusions\n{item}\n")
             self.assertIn(repr(item), str(caught.exception))

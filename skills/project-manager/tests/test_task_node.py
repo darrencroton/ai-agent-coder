@@ -152,6 +152,15 @@ class BuildTaskNodeTests(TaskNodeFixture):
         self.excerpt.write_text("x\n", encoding="utf-8")
         with self.assertRaisesRegex(PmError, "--inline .*notes.md is excluded"):
             self.build()
+        self.task = self.excerpt
+        with self.assertRaisesRegex(PmError, "--task .*notes.md is excluded"):
+            self.build()
+
+    def test_a_product_exclusion_does_not_reach_into_a_dossier_given_as_the_repository(self) -> None:
+        (self.dossier / "brief.md").write_text("## Exclusions\n- product: README.md\n", encoding="utf-8")
+        self.repo = self.dossier
+        _policy, request = self.build()
+        self.assertEqual(request["files"], ["README.md"])
 
     def test_an_inline_file_keeps_its_trailing_whitespace(self) -> None:
         for content in ("a\tb\t\n\n\n", "a\tb\t", "line\r\n"):

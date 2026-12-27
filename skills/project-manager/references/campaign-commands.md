@@ -306,7 +306,7 @@ Both run one read-only delegate through the orchestrator's `delegate_jobs.py`, a
 The request:
 
 - Its context opens with the brief's `## Exclusions` text under one wording, which tells the delegate that a path on the `CM only:` line is excluded for it too. A dossier whose brief has no such section, or whose product exclusions `launch-child` would refuse, is refused before anything is launched.
-- No file at or below one of the brief's `product:` paths, compared after resolving symbolic links, is handed to the delegate: `review-plan` leaves such a surface file out, and `task-node` refuses such a `--file` or `--inline` before launching.
+- No file at or below one of the brief's `product:` paths, compared after resolving symbolic links, is handed to the delegate: `review-plan` leaves such a surface file out, and `task-node` refuses such a `--task`, `--file` or `--inline` before launching (with `--repo <dossier>` nothing is compared: the paths are the product repository's).
 - Its constraints forbid deleting or moving any file and reading what the Exclusions name. The toolkit puts them in the request (mechanical); that the delegate keeps to them is a prompt rule, and how far the harness enforces read-only is the orchestrator's access-mode contract.
 - The whole prompt, embedded skills included, travels in the harness's command line, so one that is too long fails at launch, saying so (128 KB on Linux, about 1 MB on macOS). `review-plan` spends about 35 KB of it before the plan, its cited decisions, and the last round's report and dispositions.
 
@@ -364,7 +364,7 @@ task-node --record DIR --repo PATH --seat "TOOL MODEL [EFFORT]" --task FILE
 ### What it refuses before launching anything
 
 - A `--record` directory that is not new or empty, or not inside a dossier (the dossier being its git top level), so no earlier record is overwritten.
-- A dossier whose brief `review-plan` would refuse, or a `--file` or `--inline` under a `product:` path ([shared](#what-review-plan-and-task-node-share)).
+- A dossier whose brief `review-plan` would refuse, or a `--task`, `--file` or `--inline` under a `product:` path ([shared](#what-review-plan-and-task-node-share)).
 
 ### The request
 

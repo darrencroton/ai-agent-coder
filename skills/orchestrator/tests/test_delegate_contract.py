@@ -2048,6 +2048,13 @@ class DelegateContractTests(unittest.TestCase):
             }
         delegate_jobs.save_manifest(self.run_dir, manifest)
 
+        def signal_child(entry, requested_signal):
+            # Another delegate is launched into the run while this cancel waits: it is left alone.
+            late = {**entry, "label": "03-opencode-late"}
+            manifest["delegates"][late["label"]] = late
+            delegate_jobs.save_manifest(self.run_dir, manifest)
+            return True
+
         def force(entry):
             if entry["label"].startswith("01-"):
                 raise PermissionError("denied")
@@ -2057,14 +2064,17 @@ class DelegateContractTests(unittest.TestCase):
         with (
             mock.patch.object(delegate_jobs, "tracked_wrapper_running", return_value=False),
             mock.patch.object(delegate_jobs, "tracked_child_running", return_value=True),
-            mock.patch.object(delegate_jobs, "signal_tracked_child", return_value=True),
+            mock.patch.object(delegate_jobs, "signal_tracked_child", side_effect=signal_child),
             mock.patch.object(delegate_jobs, "force_cancel_entry", side_effect=force) as force_cancel,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             with self.assertRaisesRegex(delegate_jobs.DelegateJobsError, "01-opencode-check"):
                 delegate_jobs.command_cancel(args)
 
-        self.assertEqual(force_cancel.call_count, 2)
+        self.assertEqual(
+            [call.args[0]["label"] for call in force_cancel.call_args_list],
+            ["01-opencode-check", "02-opencode-check"],
+        )
         second_status = json.loads((self.run_dir / "02-opencode-check-status.json").read_text(encoding="utf-8"))
         self.assertEqual(second_status["state"], "cancelled")
 

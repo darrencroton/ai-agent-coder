@@ -1415,6 +1415,8 @@ def command_cancel(args: argparse.Namespace) -> int:
     run_dir = resolve_run_dir(args.run_dir)
     manifest = load_manifest(run_dir)
     entries = iter_selected_delegates(manifest, args.label)
+    # A delegate launched into this run directory from here on is not this cancel's.
+    selected = {str(entry["label"]) for entry in entries}
 
     requested_labels: set[str] = set()
     signal_errors: dict[str, str] = {}
@@ -1448,7 +1450,7 @@ def command_cancel(args: argparse.Namespace) -> int:
     deadline = time.time() + args.timeout
     while time.time() < deadline:
         manifest = load_manifest(run_dir)
-        current_entries = iter_selected_delegates(manifest, args.label)
+        current_entries = [e for e in iter_selected_delegates(manifest, args.label) if str(e["label"]) in selected]
         if not any(tracked_wrapper_running(entry) or tracked_child_running(entry) for entry in current_entries):
             # A denied individual signal is not terminal if another owned
             # process completed cleanup and every tracked identity is gone.
@@ -1471,7 +1473,7 @@ def command_cancel(args: argparse.Namespace) -> int:
         time.sleep(args.interval)
 
     manifest = load_manifest(run_dir)
-    remaining = iter_selected_delegates(manifest, args.label)
+    remaining = [e for e in iter_selected_delegates(manifest, args.label) if str(e["label"]) in selected]
     for entry in remaining:
         if tracked_wrapper_running(entry) or tracked_child_running(entry):
             label = str(entry["label"])
