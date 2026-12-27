@@ -59,8 +59,9 @@ def build_task_node(
     at launch and compares.
     """
     exclusions, excluded = plan_review.brief_exclusions(dossier, "a task node")
-    if repo.resolve() == dossier.resolve():
+    if sandbox._same(repo, dossier):
         excluded = []  # the paths are the product repository's, and the delegate is given the dossier
+    files = [name.strip() for name in files]  # as the orchestrator reads them
     for name in files:
         _refuse_excluded(name, repo, excluded, "--file")
     task_path = task.expanduser().resolve()

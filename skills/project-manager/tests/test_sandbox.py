@@ -717,7 +717,10 @@ class TestBriefProductExclusions(unittest.TestCase):
                 sandbox.brief_product_exclusions(f"## Exclusions\n{line}\n")
             self.assertIn(repr(line.strip()), str(caught.exception))
             self.assertIn("- product: docs/dev", str(caught.exception))
-        prose = "## Exclusions\n- The product's docs: keep out\n- Production data: none\n- no product: here\n"
+        prose = (
+            "## Exclusions\n- The product's docs: keep out\n- Production data: none\n- no product: here\n"
+            "- ~/product/: keep out\n"
+        )
         self.assertEqual(sandbox.brief_product_exclusions(prose), [])
 
     def test_a_section_that_would_be_read_only_in_part_is_refused(self) -> None:
@@ -741,7 +744,13 @@ class TestBriefProductExclusions(unittest.TestCase):
                     self.assertIsNone(sandbox.excluding_path(path, repo, ["docs/dev"]))
 
     def test_a_path_that_is_not_one_relative_path_is_refused_naming_its_line(self) -> None:
-        for item in ("- product: /Users/me/repo/docs/dev", "- product: docs/../secrets", "- product: docs/*", "- product: a,b"):
+        for item in (
+            "- product: /Users/me/repo/docs/dev",
+            "- product: docs/../secrets",
+            "- product: docs/*",
+            "- product: a,b",
+            '- product: "a"',
+        ):
             with self.subTest(item=item), self.assertRaises(PmError) as caught:
                 sandbox.brief_product_exclusions(f"## Exclusions\n{item}\n")
             self.assertIn(repr(item), str(caught.exception))

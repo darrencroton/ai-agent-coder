@@ -159,7 +159,7 @@ _PRODUCT_ITEM = re.compile(r"^\s*[-*+]\s+product:(.*)$", re.I)
 # A line that opens like a `product:` item, under any markup (a list marker,
 # number, task box, quote mark, emphasis): one that is not an item would be
 # read as free text.
-_PRODUCT_LIKE = re.compile(r"^(?:[\W\d_]|\[x\])*product(?:s|\s+paths?)?[\W_]*:", re.I)
+_PRODUCT_LIKE = re.compile(r"^(?:[^\w/]|[\d_]|\[x\])*product(?:s|\s+paths?)?(?:[^\w/]|_)*:", re.I)
 _EXCLUSIONS_HEADING = re.compile(r"^##\s+Exclusions\s*$", re.M | re.I)
 # Characters that would make an exclusion a pattern, to `git sparse-checkout`
 # or to `srt`, rather than the one path the owner named.
@@ -2504,8 +2504,8 @@ def _product_path(raw: str) -> tuple[str, str | None]:
     empty, absolute, with an empty, `.` or `..` component (git would match
     no path, or one outside the product), or holding a pattern character
     (`*`, `?`, `[`, `]`, a backslash) or control character, which git or
-    `srt` would take as a pattern, or whitespace, a comma, parentheses or a
-    backtick, which mean a second path or prose beside the path."""
+    `srt` would take as a pattern, or whitespace, a comma, parentheses, a
+    quote mark or a backtick, which mean a second path or text beside the path."""
     path = raw.strip().strip("`").strip()
     if path.startswith("/"):
         return path, "is absolute"
@@ -2515,9 +2515,9 @@ def _product_path(raw: str) -> tuple[str, str | None]:
     # Prose beside a path ("output/ (plots)", "`plots/` (git-ignored)") would
     # read as a path that exists nowhere, which an archive would then report
     # as absent and remove the worktree over: a path holds no whitespace,
-    # commas, parentheses or backticks.
-    if any(ch.isspace() for ch in path) or any(ch in path for ch in ",()`"):
-        return path, "holds whitespace, a comma, parentheses or a backtick (one path, with nothing beside it)"
+    # commas, parentheses, quote marks or backticks.
+    if any(ch.isspace() for ch in path) or any(ch in path for ch in ",()`\"'"):
+        return path, "holds whitespace, a comma, parentheses or a quote mark (one path, with nothing beside it)"
     if any(part in ("", ".", "..") for part in path.split("/")):
         return path, "has an empty, `.` or `..` component"
     if _EXCLUSION_PATTERN_CHARS.search(path) or _BAD_PATH_CHARS.search(path):
