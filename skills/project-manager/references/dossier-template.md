@@ -69,7 +69,7 @@ nodes/*/reviews/*/orchestrator/
 - <none, or: `setup.sh` in this dossier, SHA-256 `<digest of the file, from shasum -a 256>`, run by launch-child --setup in every node worktree before its session starts; what it links or creates, all of it git-ignored and none of it a product change>
 
 ## Sandbox
-- <none, or: `sandbox.json` in this dossier, SHA-256 `<digest of the file, from shasum -a 256>`, the srt base policy every child runs under (see [sandbox.md](sandbox.md)); the section is either that pin line or `- none` alone>
+- <none, or: `sandbox.json` in this dossier, SHA-256 `<digest of the file, from shasum -a 256>`, the srt base policy every child runs under (see [sandbox.md](sandbox.md)); the section is either that pin line or `- none` alone. Before pinning it, run the product under it on every host, launched as the campaign will launch it (sandbox.md *Producing your policy*, step 8): MPI, for one, fails under a default policy>
 
 ## Remote hosts
 - <none, or for each host other than the Campaign Manager's (see [campaign-mode.md](campaign-mode.md) *Remote hosts*):>

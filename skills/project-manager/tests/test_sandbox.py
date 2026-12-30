@@ -294,13 +294,15 @@ class TestLoadBasePolicy(TempDirTestCase):
         policy = minimal_base_policy()
         policy["enableWeakerNetworkIsolation"] = True
         policy["network"]["allowLocalBinding"] = True
+        policy["slurm"] = {"allowLocalBinding": True}
         loaded, warnings = sandbox.load_base_policy(self._write(policy))
         self.assertEqual(loaded, policy)
-        self.assertEqual(len(warnings), 2)
+        self.assertEqual(len(warnings), 3)
         self.assertIn("enableWeakerNetworkIsolation", warnings[0])
         self.assertIn("trustd", warnings[0])
         self.assertIn("allowLocalBinding", warnings[1])
         self.assertIn("loopback", warnings[1])
+        self.assertIn("slurm.allowLocalBinding", warnings[2])
 
     def test_allow_git_config_warns_only_when_truthy(self) -> None:
         policy = minimal_base_policy()

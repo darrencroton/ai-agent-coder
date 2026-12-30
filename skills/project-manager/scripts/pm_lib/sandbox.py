@@ -497,6 +497,12 @@ def _validate_base_policy(text: str, path: Path) -> tuple[dict[str, Any], list[s
             f"sandbox policy {path}: network.allowLocalBinding is set: it opens loopback and this host's own"
             " interface addresses to the sandbox, outside the egress proxy"
         )
+    slurm = policy.get("slurm")
+    if isinstance(slurm, dict) and slurm.get("allowLocalBinding") is True:
+        warnings.append(
+            f"sandbox policy {path}: slurm.allowLocalBinding is set: on Linux it opens TCP and UDP to the policy's"
+            " Slurm jobs, outside the egress proxy, so a job can reach whatever its compute node can"
+        )
     if filesystem.get("allowGitConfig"):
         warnings.append(
             f"sandbox policy {path}: filesystem.allowGitConfig is set: it lifts srt's deny on writing .git/config in"

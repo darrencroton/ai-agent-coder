@@ -27,6 +27,8 @@ and everything it starts:
   no signal to, ptrace of, or abstract-socket connection to anything outside.
 - seccomp: no UDP, raw or packet socket (so no DNS from inside), no io_uring,
   and no TIOCSTI/TIOCLINUX terminal injection.
+- `allowLocalBinding` lifts the TCP rule and, inside a network namespace or a
+  Slurm job, the UDP one too (Open MPI needs both to start on one node).
 - Egress: this process runs an HTTP CONNECT and plain-HTTP proxy that admits
   only the policy's `allowedDomains` (minus `deniedDomains`), by host and
   port; `HTTP(S)_PROXY` inside point at it. When the host allows network
@@ -45,6 +47,8 @@ in this process: `sbatch` takes only a script inside a write grant, and the
 job runs under this same policy on its compute node (`job`); the rest see
 and act on only the jobs this policy's sandboxes submitted. Every other
 Slurm command, and every one inside a job or without the key, fails at once.
+`"slurm": {"allowLocalBinding": true}` also sets `allowLocalBinding` for the
+jobs, and for nothing else.
 
 Exit status: COMMAND's, 128+N when a signal N ended it, and 125 when the
 sandbox could not be set up.
@@ -184,11 +188,11 @@ def apply_landlock(read: list[str], write: list[str], sockdirs: list[str], tcp_p
 _SECCOMP_ARCH = {"x86_64": (0xC000003E, 41, 16, 425), "aarch64": (0xC00000B7, 198, 29, 425)}
 
 
-def seccomp_program(machine: str) -> list[tuple[int, int, int, int]]:
+def seccomp_program(machine: str, udp: bool = False) -> list[tuple[int, int, int, int]]:
     """The BPF program `apply_seccomp` loads, as (code, jt, jf, k) tuples:
     sockets only of the Unix and netlink families, or TCP over IPv4/IPv6
-    (Landlock's port rule governs TCP alone, so SCTP, MPTCP, UDP and raw
-    sockets are refused); EPERM too for io_uring_setup, ioctl
+    (Landlock's port rule governs TCP alone, so SCTP, MPTCP, raw and, unless
+    `udp`, UDP sockets are refused); EPERM too for io_uring_setup, ioctl
     TIOCSTI/TIOCLINUX, a foreign architecture and the x32 ABI; everything
     else allowed."""
     arch, nr_socket, nr_ioctl, nr_uring = _SECCOMP_ARCH[machine]
@@ -210,7 +214,8 @@ def seccomp_program(machine: str) -> list[tuple[int, int, int, int]]:
         ("", jeq, "type", "deny", 10),  # AF_INET6
         ("type", ld, 0, 0, 24),  # args[1] (low word): type
         ("", and_, 0, 0, 0xF),
-        ("", jeq, 0, "deny", 1),  # SOCK_STREAM only
+        *([("", jeq, "allow", 0, 2)] if udp else []),  # SOCK_DGRAM
+        ("", jeq, 0, "deny", 1),  # SOCK_STREAM
         ("", ld, 0, 0, 32),  # args[2] (low word): protocol
         ("", jeq, "allow", 0, 0),  # the default, TCP
         ("", jeq, "allow", "deny", 6),  # IPPROTO_TCP
@@ -229,8 +234,8 @@ def seccomp_program(machine: str) -> list[tuple[int, int, int, int]]:
     return [(code, offset(jt, i), offset(jf, i), k) for i, (_label, code, jt, jf, k) in enumerate(lines)]
 
 
-def apply_seccomp() -> None:
-    program = seccomp_program(os.uname().machine)
+def apply_seccomp(udp: bool) -> None:
+    program = seccomp_program(os.uname().machine, udp)
     raw = b"".join(struct.pack("HBBI", *instruction) for instruction in program)
     buffer = ctypes.create_string_buffer(raw)
 
@@ -638,6 +643,9 @@ class Broker:
         self.jobs_file = Path(str(policy_path) + ".slurm-jobs")
         job_policy = json.loads(json.dumps(policy))
         job_policy.setdefault("network", {}).pop("allowUnixSockets", None)
+        slurm = policy.get("slurm")
+        if isinstance(slurm, dict) and slurm.get("allowLocalBinding") is True:
+            job_policy["network"]["allowLocalBinding"] = True
         job_policy["slurm"] = False
         self.job_policy = json.dumps(job_policy, separators=(",", ":"))
         help_text = subprocess.run([self.real["sbatch"], "--help"], capture_output=True, text=True).stdout
@@ -906,6 +914,7 @@ def launch(policy_path: Path, command: list[str], *, job: dict[str, str] | None 
             "write": plan.write,
             "sockdirs": plan.sockdirs,
             "tcp_ports": tcp_ports,
+            "udp": local and (netns or job is not None),
             "relay": str(Path(INSIDE_CTL) / "proxy.sock") if netns else None,
             "job": job,
         }
@@ -1007,7 +1016,7 @@ def inner(config: dict[str, Any], command: list[str]) -> int:
     """Inside bwrap: apply seccomp and Landlock, start the relay, then exec."""
     for number in FORWARDED:
         signal.signal(number, signal.SIG_DFL)
-    apply_seccomp()
+    apply_seccomp(config["udp"])
     apply_landlock(config["read"], config["write"], config["sockdirs"], config["tcp_ports"])
     if config["relay"]:
         if os.fork() == 0:

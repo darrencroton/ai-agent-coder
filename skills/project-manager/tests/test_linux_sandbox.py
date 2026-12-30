@@ -130,6 +130,16 @@ class TestSbatchBroker(unittest.TestCase):
         self.assertIn(f"-- /bin/bash {self.script.resolve()} arg1 3<<", call["wrapper"])
         self.assertEqual(self.broker.own_jobs(), ["4242"])
 
+    def test_only_the_slurm_key_opens_the_network_for_jobs_alone(self) -> None:
+        for slurm, opened in ((True, False), ({"allowLocalBinding": True}, True), ({"allowLocalBinding": "no"}, False)):
+            with self.subTest(slurm=slurm):
+                policy = {"network": {"allowLocalBinding": False}, "filesystem": {}, "slurm": slurm}
+                broker = ls.Broker(policy, self.policy_path, [str(self.work)])
+                job = json.loads(broker.job_policy)
+                self.assertEqual(job["network"]["allowLocalBinding"], opened)
+                self.assertIs(job["slurm"], False)
+                self.assertIs(policy["network"]["allowLocalBinding"], False)  # the seats' own policy
+
     def test_a_directive_job_name_is_kept(self) -> None:
         self.script.write_text("#!/bin/bash\n#SBATCH --job-name=fit\necho hi\n", encoding="utf-8")
         self.assertEqual(self.submit("job.sh")[0], 0)
@@ -236,6 +246,39 @@ print("tmux-hidden", not os.path.exists("/tmp/tmux-{os.getuid()}/default"))
                 "tmux-hidden True",
             ],
         )
+
+    def test_a_job_with_local_binding_can_do_what_open_mpi_needs(self) -> None:
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)]))
+        probe = """
+import socket
+def attempt(name, action):
+    try:
+        action(); print(name, "allowed")
+    except OSError:
+        print(name, "denied")
+def loopback():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        socket.create_connection(server.getsockname(), timeout=5).close()
+attempt("loopback", loopback)
+attempt("udp", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).close())
+attempt("raw", lambda: socket.socket(socket.AF_INET, socket.SOCK_RAW, 1).close())
+"""
+        for local, expected in ((True, "allowed"), (False, "denied")):
+            with self.subTest(allowLocalBinding=local):
+                policy, out = tmp / f"{local}.json", tmp / f"{local}.out"
+                network = {"allowedDomains": [], "deniedDomains": [], "allowLocalBinding": local}
+                policy.write_text(json.dumps({"network": network, "filesystem": {"allowWrite": [str(tmp)]}}))
+                argv = [sys.executable, "-I", str(LAUNCHER), "job", "--stdout", str(out), "--stderr", ""]
+                argv += ["--stdin", "/dev/null", "--open-mode", "truncate", "--", sys.executable, "-I", "-c", probe]
+                # As Slurm's wrapper does it: the policy on descriptor 3.
+                shell = ["/bin/sh", "-c", 'exec "$@" 3<"$0"', str(policy), *argv]
+                result = subprocess.run(shell, capture_output=True, text=True, cwd=tmp, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                loopback = "allowed" if local or ls.capability()[1] else "denied"  # a private loopback is always open
+                self.assertEqual(
+                    out.read_text().splitlines(), [f"loopback {loopback}", f"udp {expected}", "raw denied"]
+                )
 
 
 if __name__ == "__main__":
