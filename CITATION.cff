@@ -8,7 +8,11 @@ authors:
     given-names: Darren J.
     affiliation: "Swinburne University of Technology"
     orcid: "https://orcid.org/0000-0002-5009-512X"
-version: "1.0.0"
+version: "1.0.1"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25821050"
+    description: "All versions"
 date-released: "2026-12-31"
 license: MIT
 repository-code: "https://github.com/darrencroton/ai-agent-coder"

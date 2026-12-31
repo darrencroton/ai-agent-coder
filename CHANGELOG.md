@@ -4,6 +4,12 @@ Notable changes to this repository. Format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+## [1.0.1] — 2026-12-31
+
+### Added
+
+- **The toolkit has a DOI.** The README and `CITATION.cff` give the Zenodo DOI that covers every version, which did not exist until 1.0.0 was released.
+
 ## [1.0.0] — 2026-12-31
 
 The first stable release. Since 0.5.0 the Master Controller has been replaced by the Project Manager, which enforces a small mechanical floor and records its judgement of everything else; campaign mode runs many plans under an owner-approved brief; runs can be sandboxed on macOS and Linux; and `lint`, `code-health`, and `style-guide` have joined the skills.

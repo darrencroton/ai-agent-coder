@@ -166,7 +166,7 @@ The Campaign Manager never implements, never supervises a plan it wrote, and nev
 
 ## Citing
 
-Please cite the archived release; [`CITATION.cff`](CITATION.cff) holds the details.
+Please cite the archived release, [doi:10.5281/zenodo.25821050](https://doi.org/10.5281/zenodo.25821050). This DOI covers every version and leads to the latest.
 
 ## License
 
