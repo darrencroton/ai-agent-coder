@@ -216,7 +216,7 @@ Drift auditor: <harness> <full model id> <effort>
 Code reviewers: <harness> <full model id> <effort>; <harness> <full model id> <effort>
 Fallback reviewer (optional): <harness> <full model id> <effort>   (the seat review --fallback re-commissions on when a reviewer fails)
 Run tag (optional): <tag>
-Sandbox policy (optional, macOS): <absolute path to an srt base policy, per project-manager's references/sandbox.md; omit the line for a campaign child, whose server the Campaign Manager sandboxes>
+Sandbox policy (optional): <absolute path to a sandbox base policy, per project-manager's references/sandbox.md; omit the line for a campaign child, whose server the Campaign Manager sandboxes>
 Use the project-manager skill. You are the PM: the accountable supervisor of this run. You never write slice code.
 
 Handoff: HANDOFF.md in the repo root, git-ignored (add it to .git/info/exclude if it is not; a campaign child's is already excluded), is the sole entry point for a restart and for my post-run review. Create it after init and update it after every slice decision and before any stop with: run identity (never the token), seats, branch, commit authorisation, review protocol, slice log, plan decisions, residuals and follow-ups, and PM lessons.

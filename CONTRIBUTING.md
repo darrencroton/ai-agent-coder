@@ -63,4 +63,6 @@ Each skill's `SKILL.md` is the source of truth for its own triggers, workflow, a
 
 ## Releases
 
-Tag from `main` using SemVer; update `CHANGELOG.md` (Keep a Changelog format) in the same change. v1.0.0 marks the first stable contract for the skills, the PM CLI, and the plan format — until then, minor versions may adjust contracts with a changelog entry.
+Releases follow SemVer. The stable contract, from v1.0.0, is the skills, the PM CLI, and the plan format: a breaking change to one of them takes a major version. The campaign brief and dossier formats are outside it: they may change in a minor version, with a changelog entry.
+
+To release, update `CHANGELOG.md` (Keep a Changelog format) and the version and date in `CITATION.cff` in one change on `main`, tag it, and publish a GitHub release from the tag. Zenodo archives published releases, not bare tags.

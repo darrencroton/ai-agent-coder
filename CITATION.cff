@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this toolkit, please cite the archived release."
+title: "ai-agent-coder"
+abstract: "Agent skills for software engineering with AI coding agents, from plan to commit: frozen plans, scope and quality checks, and supervised autonomous runs in which code enforces a small set of mechanical checks and a supervising agent records its judgement of everything else."
+type: software
+authors:
+  - family-names: Croton
+    given-names: Darren J.
+    affiliation: "Swinburne University of Technology"
+    orcid: "https://orcid.org/0000-0002-5009-512X"
+version: "1.0.0"
+date-released: "2026-12-31"
+license: MIT
+repository-code: "https://github.com/darrencroton/ai-agent-coder"
+keywords:
+  - AI agents
+  - software engineering
+  - code review
+  - research software
