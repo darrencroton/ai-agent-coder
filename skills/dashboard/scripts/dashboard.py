@@ -655,11 +655,20 @@ LEAKS: list[tuple[str, re.Pattern]] = [
             re.X,
         ),
     ),
-    (
+    (  # one of these words, alone or at the end of a longer name (db_password), is given a value
         "a credential",
         re.compile(
-            r"""(?i)\b(?:api[ _-]?key|access[ _-]?key|client[ _-]?secret|secret|token|passw(?:or)?d|passphrase)\b
-            ["']?\s*(?:[:=]|\bis\b)\s*["']?(?=[^\s"']*\d)(?=[^\s"']*[a-z])[^\s"']{8,}""",
+            r"""(?i)(?<![a-z0-9])(?:api[ _-]?key|access[ _-]?key|client[ _-]?secret|secret|token|passw(?:or)?d|passphrase)\b
+            ["']?\s*(?:[:=]|\bis\b)\s*(?:(["'])(?=[^"'\n]*\d)(?=[^"'\n]*[a-z])[^"'\n]{8,}\1
+            | ["']?(?=[^\s"']*\d)(?=[^\s"']*[a-z])[^\s"']{8,})""",
+            re.X,
+        ),
+    ),
+    (  # a name written as an environment variable is given a value, whatever it is made of, unless it is a reference
+        "a credential",
+        re.compile(
+            r"""(?<![A-Za-z0-9_])[A-Z_][A-Z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?)\b
+            ["']?\s*[:=]\s*(?:(["'])(?![${<])[^"'\n]{8,}\1 | ["']?(?![${<])[^\s"']{8,})""",
             re.X,
         ),
     ),

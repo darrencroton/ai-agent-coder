@@ -284,7 +284,15 @@ LEAKS = {
         "sk" + "-" + "ant-" + "x9" * 15,
         "the api key is Zx81" + "kk20pq",
         "password: " + "hunter2" + "hunter2",
+        "password: " + "Ax7</2B!q",
         "Bearer " + "abc123" * 5,
+        "db_" + "password = " + "tr0ub4dor" + "horse",
+        "GITHUB_" + "TOKEN=" + "abcdEFGH" + "ijkl1234",
+        "AWS_SECRET_" + "ACCESS_KEY: '" + "Ab1" * 12 + "'",
+        "export ADS_DEV_" + "KEY=" + "zyxwvuts",
+        "APP__" + "TOKEN=" + "abcdefgh",
+        "DB_" + "PASSPHRASE='" + "four blue moons'",
+        "password: " + '"red sky 42"',
     ],
     "a private key": ["-----BEGIN OPENSSH " + "PRIVATE KEY-----"],
     "a web address with a password in it": ["https://me:pw" + "@git.example.org/x"],
@@ -309,6 +317,9 @@ HARMLESS = [
     "precision@5 and and/or and 1/2/3 and a local test",
     "Between 2030-05-14T15:20:00+01:00 and 2030-05-15.",
     "git@github.com:example/dashboards.git by 1+example@users.noreply.github.com",
+    "MAX_TOKENS=64000, TOKEN_BUDGET=200000000 and token_count=12345678a each node.",
+    "The run_key is 3f786850e387, and cost_per_token=$0.000003 is the price.",
+    "GITHUB_TOKEN=$GITHUB_TOKEN, API_KEY=<your-key-here> and 'DB_PASSWORD': \"${DB_PASSWORD}\" are references.",
 ]
 
 
@@ -606,6 +617,11 @@ class Publishing(unittest.TestCase):
             self.change(**{field: before})
         with mock.patch.dict(os.environ, {"GIT_AUTHOR_EMAIL": "ada@" + "lovelace.org"}):
             self.assertIn("the commit's author: an email address", self.publish(code=1))
+        site = self.clone / "site.json"  # not made from the data file, so only a scan of every file sees it
+        before = site.read_text(encoding="utf-8")
+        site.write_text(json.dumps(json.loads(before) | {"title": "Ask ada@" + "lovelace.org"}), encoding="utf-8")
+        self.assertIn("an email address", self.publish(code=1))
+        site.write_text(before, encoding="utf-8")
         self.assertEqual(self.git(self.remote, "branch"), "")
         self.publish()
 

@@ -11,6 +11,7 @@ Notable changes to this repository. Format follows [Keep a Changelog](https://ke
 
 ### Fixed
 
+- **The dashboard's check catches a credential given to a name that ends in a key word.** `GITHUB_TOKEN=…`, `db_password: …` and `AWS_SECRET_ACCESS_KEY=…` passed the scan unless the value had a known prefix, because the scan looked for the key word as a word on its own. It now also takes the word at the end of a longer name. A name written as an environment variable that ends in `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`, `_PASSWD`, `_PASSPHRASE` or `_CREDENTIAL(S)` is refused with any value of eight characters or more that is not a reference (`$NAME`, `${…}`, `<…>`). A quoted value may contain spaces. A test now shows that a leak outside the data file stops a publish.
 - **An answer longer than Claude's output limit is captured whole.** `claude -p` prints only the last of the messages that such an answer is spread over, so `task-node`, `review-plan` and every Claude delegate kept its end and reported it as complete. The beginning is now put back from the session's transcript. A review that `project-manager` commissions with `review` is launched apart and is not covered: its seat may be unable to read transcripts.
 
 ## [1.0.1] — 2026-12-31
