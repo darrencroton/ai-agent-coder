@@ -70,7 +70,7 @@ def problems(data: dict) -> str:
 
 
 def page(data: dict) -> str:
-    return dashboard.Page(data).html("0" * 16)
+    return dashboard.Page(data).html()
 
 
 class Validation(unittest.TestCase):
@@ -488,7 +488,11 @@ class Publishing(unittest.TestCase):
     def fetch(self, url: str) -> str:
         if not self.live:
             raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
-        return self.sent(url.split("?")[0].removeprefix("https://example.github.io/dashboards/") + "index.html")
+        name = url.removeprefix("https://example.github.io/dashboards/")
+        self.assertTrue(name.endswith("dashboard.json"), "GitHub would keep the answer to an address that readers use")
+        return subprocess.run(
+            ["git", "show", f"main:{name}"], cwd=self.remote, capture_output=True, check=True
+        ).stdout.decode()
 
     def sent(self, name: str) -> str:
         return self.git(self.remote, "show", f"main:{name}")

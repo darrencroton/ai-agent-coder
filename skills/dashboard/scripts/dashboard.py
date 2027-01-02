@@ -1122,7 +1122,7 @@ class Page:
             body += f"<h3>Elsewhere</h3>{self.links(self.data)}"
         return body + '<p id="zones"></p>'
 
-    def html(self, version: str) -> str:
+    def html(self) -> str:
         data = self.data
         words, kind = STATE_WORDS[data["state"]]
         parts = data.get("parts", [])
@@ -1158,7 +1158,7 @@ class Page:
 <nav aria-label="On this page"><ul>{menu}</ul></nav>
 {"".join(f'<section id="{n}"><h2>{HEADINGS[n]}</h2><div>{b}</div></section>' for n, b in sections)}
 </main>"""
-        return document(data["title"], data["purpose"], version, body)
+        return document(data["title"], data["purpose"], body)
 
 
 HEADINGS = {
@@ -1217,7 +1217,7 @@ def newest(items: list[dict]) -> list[dict]:
     return sorted(reversed(items), key=lambda i: parse_when(i["at"]) if "at" in i else oldest, reverse=True)
 
 
-def document(title: str, description: str, version: str, body: str) -> str:
+def document(title: str, description: str, body: str) -> str:
     css = (SKILL / "assets" / "page.css").read_text(encoding="utf-8")
     script = (SKILL / "assets" / "page.js").read_text(encoding="utf-8")
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
@@ -1234,7 +1234,6 @@ def document(title: str, description: str, version: str, body: str) -> str:
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
 <meta name="generator" content="{GENERATOR}">
-<meta name="dashboard-version" content="{version}">
 <meta name="description" content="{esc(description)}">
 <title>{esc(title)}</title>
 <style>
@@ -1271,7 +1270,7 @@ def index_html(site: dict, projects: dict[str, dict]) -> str:
         f'<header class="top"><h1>{esc(site["title"])}</h1><p class="purpose">{esc(intro)}</p></header>\n'
         f'<main><ul class="projects">{"".join(items)}</ul><p id="zones" class="meta"></p></main>'
     )
-    return document(site["title"], intro, hashlib.sha256(body.encode()).hexdigest()[:16], body)
+    return document(site["title"], intro, body)
 
 
 # --- The clone of the dashboards repository ------------------------------------------
@@ -1441,12 +1440,10 @@ def build(clone: Clone, slug: str, gate: Gate, now: datetime) -> tuple[dict[str,
         figures[f"{slug}/figures/{entry['file']}"] = content
     if problems:
         raise Stop(problems, EXIT_FIX)
-    seed = [source, *figures.values(), *(p.read_bytes() for p in sorted((SKILL / "assets").iterdir()))]
-    version = hashlib.sha256(b"\0".join(seed + [Path(__file__).read_bytes()])).hexdigest()[:16]
     files = {
         f"{slug}/{DATA_FILE}": source,
         **figures,
-        f"{slug}/index.html": Page(data).html(version).encode(),
+        f"{slug}/index.html": Page(data).html().encode(),
         "index.html": index_html(site, published(clone) | {slug: data}).encode(),
         "site.json": (clone.path / "site.json").read_bytes(),
         ".nojekyll": b"",
@@ -1605,35 +1602,29 @@ def fetch(url: str) -> str:
         return answer.read(5_000_000).decode("utf-8", "replace")
 
 
-def wait_for_live(url: str, version: str, patience: float) -> str | None:
-    """None once the live page is the new version; otherwise what was seen instead."""
-    end = time.monotonic() + patience
-    while True:
-        try:
-            page = fetch(f"{url}?v={version}-{int(time.time())}")
-            if f'name="dashboard-version" content="{version}"' in page:
-                return None
-            seen = "the live page is still the earlier version"
-        except urllib.error.HTTPError as error:
-            seen = f"the live address answers with error {error.code}"
-            if error.code == 404:
-                seen += ". If this is the first push, check that Pages is on (repository Settings, Pages)"
-        except (urllib.error.URLError, OSError) as error:
-            seen = f"the live address could not be reached ({error})"
-        if time.monotonic() + 10 > end:
-            return seen
-        time.sleep(10)
+def look_live(clone: Clone, slug: str, sent: bytes) -> None:
+    """Ask once whether what was pushed is being served.
 
-
-def report_live(clone: Clone, slug: str, version: str, patience: float) -> None:
+    GitHub keeps its first answer to an address for ten minutes, for everybody. So this asks for the
+    data file, which no reader opens, and asking again at once would only repeat the answer.
+    """
     url = f"{clone.site()['url']}{slug}/"
-    if seen := wait_for_live(url, version, patience):
-        raise Stop(
-            f"pushed, but not seen at {url} yet: {seen}. GitHub can take ten minutes. Run live in a while, and until it "
-            "succeeds say that the update is pushed, not that it is published",
-            EXIT_NOT_LIVE,
-        )
-    print(f"Published, and seen live: {url}")
+    try:
+        if fetch(f"{url}{DATA_FILE}").encode() == sent:
+            print(f"Published, and seen live: {url}")
+            return
+        seen = "GitHub still serves the earlier version"
+    except urllib.error.HTTPError as error:
+        seen = f"GitHub answers with error {error.code}"
+        if error.code == 404:
+            seen += ". If this is the first push, check that Pages is on (repository Settings, Pages)"
+    except (urllib.error.URLError, OSError) as error:
+        seen = f"GitHub could not be reached ({error})"
+    raise Stop(
+        f"pushed, but not seen at {url} yet: {seen}. Run live in ten minutes, and until it succeeds say that the update "
+        "is pushed, not that it is published",
+        EXIT_NOT_LIVE,
+    )
 
 
 # --- Commands --------------------------------------------------------------------------
@@ -1802,11 +1793,10 @@ def command_publish(clone: Clone, args: argparse.Namespace, now: datetime) -> No
 
 
 def command_live(clone: Clone, args: argparse.Namespace, now: datetime) -> None:
-    page = clone.show(f"origin/{clone.branch()}", f"{args.slug}/index.html")
-    found = re.search(rb'name="dashboard-version" content="(\w+)"', page or b"")
-    if not found:
+    sent = clone.show(f"origin/{clone.branch()}", f"{args.slug}/{DATA_FILE}")
+    if sent is None:
         raise Stop(f"{args.slug} has not been pushed yet. Use publish")
-    report_live(clone, args.slug, found[1].decode(), args.wait)
+    look_live(clone, args.slug, sent)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -1814,7 +1804,9 @@ def parser() -> argparse.ArgumentParser:
     shared.add_argument("slug", metavar="NAME", help="the dashboard's short name, which is also its folder and address")
     shared.add_argument("--repo", help="your clone of the dashboards repository (or DASHBOARD_REPO, or this folder)")
     waits = argparse.ArgumentParser(add_help=False)
-    waits.add_argument("--wait", type=float, default=90, metavar="SECONDS", help="how long to look for it live")
+    waits.add_argument(
+        "--wait", type=float, default=90, metavar="SECONDS", help="how long to give GitHub before looking for it live"
+    )
     top = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     commands = top.add_subparsers(dest="command", required=True)
 
@@ -1851,7 +1843,7 @@ def parser() -> argparse.ArgumentParser:
     one = commands.add_parser("approve", parents=[shared], help="record the user's yes to the preview")
     one.add_argument("--said", required=True, help="the user's own words")
     commands.add_parser("publish", parents=[shared, waits], help="check, commit, push, and look for it live")
-    commands.add_parser("live", parents=[shared, waits], help="look for the pushed version on the live page")
+    commands.add_parser("live", parents=[shared], help="look once for the pushed version on the live site")
     return top
 
 
@@ -1869,7 +1861,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "update" and args.publish:
                 command_publish(clone, args, datetime.now(UTC))
         if args.command == "publish" or (args.command == "update" and args.publish):
-            command_live(clone, args, now)  # without the lock, because it can take a while
+            time.sleep(args.wait)
+            command_live(clone, args, now)
     except Stop as stop:
         for message in stop.messages:
             print(f"- {message}" if len(stop.messages) > 1 else message, file=sys.stderr)

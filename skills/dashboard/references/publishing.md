@@ -24,7 +24,7 @@ Your pages will be at `https://YOU.github.io/agent-dashboards/NAME/`, with a fro
 2. Validates, draws the page and runs the [safety check](safety.md).
 3. Checks the approval, the promised time and the history: a published update cannot go, and a change in the number of parts needs its entry in `total_changes`.
 4. Commits exactly the files that it scanned, with your git hooks, and pushes once. If either is refused, it undoes that commit, so that nothing can go out later by accident. Your changes stay in the files.
-5. Looks at the live page for up to 90 seconds (`--wait`). Exit `0` means that the new version was seen there. Exit `3` means that it is pushed and not seen yet, which is common, because GitHub can take ten minutes: run `live` later.
+5. Gives GitHub 90 seconds (`--wait`), then looks once for the new version of the data file on the live site. Exit `0` means that it was seen there. Exit `3` means that it is pushed and not seen yet: run `live` after ten minutes. Do not open the page sooner to check, because GitHub repeats its first answer, an error included, to every reader for ten minutes.
 
 Publish at most once every ten minutes or so: GitHub builds a site about ten times an hour, for all of its dashboards together.
 
@@ -45,7 +45,7 @@ Two dashboards in one repository can have different publishers, best with a clon
 | The clone holds commits that are not on the remote | Someone committed by hand. Show them to the user, who pushes or removes them |
 | git push failed | Read what git said. Once it is settled, run `publish` again |
 | The commit's author holds an email address | Step 4 above. Ask the user; the address is theirs |
-| The live address answers with error 404 | Pages is not on yet, or it is the first build. Check step 2 |
+| The live address answers with error 404 | Pages is not on yet, or it is the first build, or GitHub is repeating an early answer. Check step 2, and try again after ten minutes |
 | The live page is still the earlier version after half an hour | Look at the repository's **Actions** tab for a failed build |
 
 To take a dashboard down, the user deletes its folder on GitHub. Its history remains in the repository.

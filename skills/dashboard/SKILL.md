@@ -26,8 +26,8 @@ The user may ask for tighter limits ("progress only", "hold results until I rele
 | `check NAME` | Validates the data and scans all that would be published. |
 | `preview NAME` | Writes the page to the clone's `preview` folder, which git ignores, and gives its address. |
 | `approve NAME --said "the user's words"` | Records the user's yes, once. |
-| `publish NAME` | Checks, commits, pushes, then looks for the new version on the live page. |
-| `live NAME` | Looks for it again. |
+| `publish NAME` | Checks, commits, pushes, then looks once for the new version on the live site. |
+| `live NAME` | Looks again, which is worth doing after ten minutes and not sooner. |
 
 For anything else, edit `NAME/dashboard.json` in the clone ([references/data.md](references/data.md)). A wrong field is refused with what was expected. [example/dashboard.json](example/dashboard.json) is a full one.
 
