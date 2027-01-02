@@ -82,6 +82,9 @@ nodes/*/reviews/*/orchestrator/
 - Message channel: <how the Campaign Manager and the site agents message each other>; ACK window <duration>; resends <N>
 - Transfer remotes: product `<remote URL>`, dossier `<remote URL>`; the pushes permitted: <the integration branch and `campaign/<id>/…` branches of the product, the dossier's branch and its archive branches, or narrower>
 
+## Dashboard
+- <none, or a public web page that the Campaign Manager keeps with the `dashboard` skill: its name, the clone it is published from, how often it is updated, and anything to leave out. This permits publishing that page, and no other push>
+
 ## Budgets
 - Plan-node budgets: campaign <N>; <target> <n>; <target> <n>
 - Node budget per target: <N>; task nodes <count | do not count>; a ratchet target's budget is its planned integration heads plus one
