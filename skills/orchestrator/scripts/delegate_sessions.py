@@ -774,6 +774,46 @@ def extract_claude_session_text(path: Path) -> str | None:
     return best_plan
 
 
+def whole_claude_answer(path: Path, printed: str) -> str | None:
+    """The whole of an answer that ran past the output limit, or None when it did not.
+
+    Claude Code then goes on in a further message, and `claude -p` prints only
+    the last one. The transcript marks each message that was cut with the stop
+    reason `max_tokens`, so those straight before the last are joined to it.
+    The last message must be exactly what was `printed`: otherwise this is not
+    the answer that was printed, and None leaves the output as it is.
+    A line break that falls at a cut can be missing, as the model may not repeat it.
+    Raises on a line that is not JSON: what it held could change the answer.
+    """
+    messages: dict[str, dict[str, Any]] = {}
+    with path.open(encoding="utf-8") as handle:
+        rows = [json.loads(line) for line in handle if line.strip()]
+    for row in rows:
+        if row.get("isSidechain"):
+            continue
+        if row.get("type") == "user" and not row.get("isMeta"):
+            messages.clear()  # a new prompt or a tool's result: what came before is not this answer
+        if row.get("type") != "assistant":
+            continue
+        message = row.get("message") or {}
+        entry = messages.setdefault(
+            str(message.get("id") or row.get("uuid")), {"text": "", "stops": set(), "tool": False}
+        )
+        entry["stops"].add(message.get("stop_reason"))
+        content = message.get("content")
+        for item in content if isinstance(content, list) else []:
+            entry["text"] += item.get("text", "") if item.get("type") == "text" else ""
+            entry["tool"] |= item.get("type") == "tool_use"
+    parts: list[str] = []
+    for entry in reversed(messages.values()):
+        if entry["tool"] or ("max_tokens" if parts else "end_turn") not in entry["stops"]:
+            break
+        if not parts and entry["text"].strip() != printed.strip():
+            break
+        parts.insert(0, entry["text"])
+    return "".join(parts) if len(parts) > 1 else None
+
+
 def extract_codex_session_text(path: Path) -> str | None:
     best_agent_message: str | None = None
     try:

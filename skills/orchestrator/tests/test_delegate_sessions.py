@@ -247,6 +247,67 @@ class DelegateSessionTests(unittest.TestCase):
         self.assertEqual(delegate_sessions.extract_session_text("claude", claude_path), "latest Claude")
         self.assertEqual(delegate_sessions.extract_session_text("codex", codex_path), "latest Codex")
 
+    @staticmethod
+    def claude_message(ident: str, stop: str, *content: dict, **row) -> list[dict]:
+        """A message as the transcript holds it: one row for each piece of content."""
+        return [
+            {"type": "assistant", **row, "message": {"id": ident, "stop_reason": stop, "content": [item]}}
+            for item in content
+        ]
+
+    def test_an_answer_cut_at_the_output_limit_is_joined(self):
+        text = lambda words: {"type": "text", "text": words}  # noqa: E731
+        tool = {"type": "tool_use", "name": "Read", "input": {}}
+        thinking = {"type": "thinking", "thinking": ""}
+        go_on = [{"type": "user", "isMeta": True, "message": {"content": "Output token limit hit."}}]
+        message = self.claude_message
+        aside = message("s", "end_turn", text("A subagent's words."), isSidechain=True)
+        end = message("c", "end_turn", thinking, text(" of a sentence.\n"))
+        cases = {
+            "three parts": (
+                message("a", "max_tokens", thinking, text("# Title\nThe mid"))
+                + go_on
+                + aside
+                + message("b", "max_tokens", text("dle"))
+                + go_on
+                + end,
+                "# Title\nThe middle of a sentence.\n",
+            ),
+            "one part": (message("a", "end_turn", text("Earlier turn.")) + end, None),
+            "a cut before a tool call is not the answer": (
+                message("a", "max_tokens", text("I look."), tool) + end,
+                None,
+            ),
+            "text beside a last tool call": (
+                message("a", "max_tokens", text("x")) + message("c", "tool_use", text(" of a sentence."), tool),
+                None,
+            ),
+            "only the end of the last message was printed": (
+                message("a", "max_tokens", text("x")) + message("c", "end_turn", text("y of a sentence.")),
+                None,
+            ),
+            "the turn before was cut, and then resumed": (
+                message("a", "max_tokens", text("x")) + [{"type": "user", "message": {"content": "Again."}}] + end,
+                None,
+            ),
+            "a later row of a cut message has no stop reason": (
+                message("a", "max_tokens", text("In the middle")) + message("a", None, thinking) + go_on + end,
+                "In the middle of a sentence.\n",
+            ),
+            "a last message with no stop reason": (
+                message("a", "max_tokens", text("x")) + message("c", None, text(" of a sentence.")),
+                None,
+            ),
+            "empty": ([], None),
+        }
+        for name, (rows, expected) in cases.items():
+            with self.subTest(name):
+                path = self.write_rows("claude-cut.jsonl", rows)
+                self.assertEqual(delegate_sessions.whole_claude_answer(path, " of a sentence.\n"), expected)
+        path.write_text(json.dumps(end[0]) + '\n{"type": "user", "mess', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            delegate_sessions.whole_claude_answer(path, "x")
+
     def test_settable_session_ids_resolve_exact_transcript_paths(self):
         session_id = "12345678-1234-1234-1234-123456789abc"
         claude_path = self.root / "claude" / f"{session_id}.jsonl"

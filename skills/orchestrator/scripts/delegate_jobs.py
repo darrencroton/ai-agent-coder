@@ -50,9 +50,12 @@ from delegate_sessions import (
     infer_tool_name,
     looks_like_codex_exec_transcript,
     opencode_prompt_stored,
+    option_values,
+    resolve_claude_session_path,
     resolve_launch_session,
     resolve_session_path,
     session_activity,
+    whole_claude_answer,
 )
 
 
@@ -1493,6 +1496,24 @@ def command_cancel(args: argparse.Namespace) -> int:
     return 0 if not any(status["running"] for status in statuses) else 1
 
 
+def complete_claude_output(command: list[str], stdout_path: Path) -> None:
+    """Put back the beginning of an answer that `claude -p` printed only the end of.
+
+    Best effort: whatever goes wrong, the output stays as it was printed, and
+    the runner goes on to record the run's final status.
+    """
+    session = option_values(command, {"--resume"})
+    try:
+        path = resolve_claude_session_path({"command": command, "session_id": session[-1] if session else None})
+        whole = whole_claude_answer(path, stdout_path.read_text(encoding="utf-8", errors="replace")) if path else None
+        if whole is not None:
+            completed = stdout_path.with_name(stdout_path.name + ".whole")
+            completed.write_bytes((whole.rstrip() + "\n").encode("utf-8"))
+            completed.replace(stdout_path)
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):  # no transcript, or a malformed one
+        return
+
+
 def command_runner(args: argparse.Namespace) -> int:
     command = normalize_command(args.command)
     if not command:
@@ -1550,6 +1571,8 @@ def command_runner(args: argparse.Namespace) -> int:
             },
         )
         returncode = child.wait()
+    if returncode == 0 and infer_tool_name(command) == "claude":
+        complete_claude_output(command, stdout_path)
     child_identity = read_json(status_file).get("child_identity")
     final_state = "cancelled" if cancel_requested else ("completed" if returncode == 0 else "failed")
     write_json(

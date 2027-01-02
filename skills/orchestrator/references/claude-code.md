@@ -28,7 +28,7 @@ claude -p <prompt> [--model <model>] [--effort <effort>] --permission-mode accep
 
 ## Lifecycle
 
-Claude receives a launch-bound UUID through `--session-id`. The helper persists that ID, resolves its owned JSONL transcript, and uses transcript timestamps plus assistant activity as health signals; captured output remains the fallback. Empty stdout while the process runs is not evidence of failure.
+Claude receives a launch-bound UUID through `--session-id`. The helper persists that ID, resolves its owned JSONL transcript, and uses transcript timestamps plus assistant activity as health signals; captured output remains the fallback. Empty stdout while the process runs is not evidence of failure. An answer that runs past the output limit continues in a further message, and `claude -p` prints only the last one: once Claude has exited, the helper puts the earlier parts back from the transcript, and leaves the output as printed when it cannot.
 
 Use `delegate_jobs.py activity`, `wait`, `extract`, and `cancel`. A validated continuation composes `claude --resume <captured-id>` from a fresh same-run request with `parent_label` and an advancing `-rN` label. The shared parent-identity and policy rules are defined in [delegate-contract.md](delegate-contract.md#validated-continuation); do not invoke raw resume commands.
 
