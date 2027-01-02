@@ -43,6 +43,19 @@ _HAS_TMUX = shutil.which("tmux") is not None
 
 # --- scan_dialog_markers: no tmux required ----------------------------------
 
+# As Claude Code 2.1.358 draws it; the first option is the default.
+ACCOUNT_DIALOG = """\
+  This session belongs to another account
+
+  Started as    a@example.org (Org)
+  Logged in as  b@example.org (Org)
+
+  ❯ Exit Claude Code
+    Change login
+    Copy to b@example.org (Org) and continue
+    Continue, and don't ask again for a@example.org (Org) → b@example.org (Org)
+"""
+
 
 class TestScanDialogMarkersPositiveFixtures(unittest.TestCase):
     def test_trust_prompt_markers(self) -> None:
@@ -184,6 +197,26 @@ class TestScanDialogMarkersNegativeFixtures(unittest.TestCase):
                 result = sessions.scan_dialog_markers(text)
                 self.assertFalse(result["present"])
                 self.assertEqual(result["kinds"], [])
+
+    def test_the_account_dialog_is_a_marker_and_its_lasting_notice_is_not(self) -> None:
+        """The notice stays on the pane after the dialog is answered: as a marker
+        it would refuse every later send to a session that is working again."""
+        boxed = "\n".join(f"│ {line:<78} │" for line in ACCOUNT_DIALOG.splitlines())
+        confirmation = (
+            "  Continue this session as b@example.org (Org)?\n"
+            "  Continuing this conversation in a new account shares its history, including\n"
+            "  the files that Claude read, with that account.\n    Continue\n  ❯ Go Back"
+        )
+        for text in (ACCOUNT_DIALOG, boxed, confirmation):
+            with self.subTest(text=text):
+                self.assertEqual(sessions.scan_dialog_markers(text)["kinds"], ["account_prompt"])
+        notice = (
+            "∷ This session belongs to another account, so nothing was sent. Send a\n"
+            "  message to choose which account to use.\n❯ carry on\n⏺ Working."
+        )
+        for text in (notice, "I will continue this session as planned."):
+            with self.subTest(text=text):
+                self.assertFalse(sessions.scan_dialog_markers(text)["present"])
 
     def test_empty_text_is_not_stopping(self) -> None:
         result = sessions.scan_dialog_markers("")

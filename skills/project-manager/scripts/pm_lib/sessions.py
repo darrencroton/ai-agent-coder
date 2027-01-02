@@ -91,6 +91,15 @@ _LITERAL_MARKERS: dict[str, tuple[str, ...]] = {
         "requires permission",
         "allow access",
     ),
+    # Claude Code asks this when the signed-in account has changed since the
+    # session began, and its first option is "Exit Claude Code": the second Enter
+    # ended two Developers. These are its last option and the text of the
+    # confirmation that follows, not its title, which the notice that stays on
+    # the pane afterwards repeats ("… another account, so nothing was sent").
+    "account_prompt": (
+        "Continue, and don't ask again for",
+        "Continuing this conversation in a new account",
+    ),
     # Claude Code's transcript view (Ctrl+O) replaces the input box, so a line
     # typed into it goes nowhere and its Enter does not submit.
     "transcript_view": ("Showing detailed transcript",),
