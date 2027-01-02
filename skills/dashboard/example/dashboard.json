@@ -1,0 +1,298 @@
+{
+  "schema": 1,
+  "title": "Can a cheap rain gauge be trusted?",
+  "purpose": "Comparing twelve low-cost garden rain gauges with a professional one, to write a buyer's guide for community gardens.",
+  "state": "working",
+  "now": "An agent is testing whether wind explains why most of the cheap gauges catch too little rain. If it does, a simple correction could make the cheaper ones good enough to recommend.",
+  "updated_at": "2030-05-14T15:20:00+01:00",
+  "next_update_by": "2030-05-15T18:00:00+01:00",
+  "kept_by": {"role": "the coordinator", "model": "Example Large 2"},
+  "waiting_on": [
+    {
+      "who": "The garden volunteers",
+      "what": "nine of the twelve have yet to answer five questions on how easy their gauge is to use.",
+      "since": "2030-05-12"
+    }
+  ],
+  "why": "Community gardens decide when to water from the rain they measure. A professional gauge costs more than most of them can spend, and nobody could tell us whether the cheap ones are good enough.\n\nFor 90 days, twelve gardens each kept a cheap gauge. All of them stood within a short walk of one professional gauge, called the reference here.",
+  "success": [
+    {
+      "what": "We can say, for each gauge, how far it is from the reference on average.",
+      "status": "met",
+      "how_checked": "A second agent repeats the sums from the raw readings without seeing the first answer."
+    },
+    {
+      "what": "Any correction that we recommend also works on readings that were not used to find it.",
+      "status": "not yet",
+      "how_checked": "One test on sealed readings, opened once, at the end.",
+      "note": "No correction has been found yet, so there is nothing to test."
+    },
+    {
+      "what": "Three volunteers who have not seen the work can choose a gauge from the guide in five minutes.",
+      "status": "not yet"
+    }
+  ],
+  "out_of_scope": ["Gauges that cost more than 60 euros", "Snow and hail"],
+  "parts": [
+    {
+      "id": "collect",
+      "title": "Gather the readings",
+      "status": "done",
+      "summary": "All 1,080 daily readings (twelve gauges, 90 days) are in one table, each with the sheet that it came from.",
+      "by": [{"role": "data agent", "model": "Example Small 2"}],
+      "checked": "A person compared 50 readings, picked at random, with the paper sheets: all 50 agree.",
+      "started": "2030-05-06T09:00:00+01:00",
+      "finished": "2030-05-06T16:00:00+01:00"
+    },
+    {
+      "id": "method",
+      "title": "Settle the method before looking at any result",
+      "status": "done",
+      "summary": "The comparison, and what would count as good enough (within 5% of the reference), were written down first, so that the answer could not shape the question.",
+      "by": [{"role": "analyst", "model": "Example Large 2"}],
+      "checked": "The project's owner read and approved it.",
+      "started": "2030-05-06T16:30:00+01:00",
+      "finished": "2030-05-07T10:30:00+01:00",
+      "links": [{"label": "The method", "url": "https://example.org/rain-gauges/method"}]
+    },
+    {
+      "id": "clean",
+      "title": "Clean the readings",
+      "status": "done",
+      "summary": "37 readings are missing or were removed, each with a written reason. 1,043 remain.",
+      "by": [{"role": "data agent", "model": "Example Small 2"}],
+      "checked": "A second agent reviewed every removal and put two readings back.",
+      "started": "2030-05-07T11:00:00+01:00",
+      "finished": "2030-05-08T17:00:00+01:00"
+    },
+    {
+      "id": "compare",
+      "title": "Compare each gauge with the reference",
+      "status": "done",
+      "summary": "Six of the twelve gauges are within 5% of the reference. Ten of the twelve read low.",
+      "by": [
+        {"role": "analyst", "model": "Example Large 2"},
+        {"role": "checker", "model": "Another Model 5"}
+      ],
+      "checked": "The checker repeated the sums from the raw readings and got the same twelve numbers.",
+      "started": "2030-05-09T09:00:00+01:00",
+      "finished": "2030-05-10T21:00:00+01:00",
+      "estimate": {
+        "earliest": "2030-05-09",
+        "latest": "2030-05-10",
+        "basis": "the first three parts took between 7 and 30 hours each.",
+        "sample": 3,
+        "made_at": "2030-05-09"
+      }
+    },
+    {
+      "id": "wind",
+      "title": "Find out whether wind explains the low readings",
+      "status": "working",
+      "summary": "Wind can carry rain past a narrow gauge. This part compares still days with windy ones.",
+      "by": [{"role": "analyst", "model": "Example Large 2"}],
+      "started": "2030-05-14T09:00:00+01:00",
+      "estimate": {
+        "earliest": "2030-05-14",
+        "latest": "2030-05-15",
+        "basis": "the four finished parts took between 7 and 36 hours each.",
+        "sample": 4,
+        "made_at": "2030-05-14"
+      }
+    },
+    {
+      "id": "survey",
+      "title": "Ask the volunteers how easy each gauge is to use",
+      "status": "waiting",
+      "summary": "Three of twelve have answered."
+    },
+    {
+      "id": "prices",
+      "title": "Check prices and where the gauges are sold",
+      "status": "blocked",
+      "summary": "The largest shop does not let programs look at its pages, so a person has to look up five prices."
+    },
+    {
+      "id": "sealed",
+      "title": "Test the correction on sealed readings",
+      "status": "planned",
+      "summary": "Only if the wind test finds a correction that is worth testing."
+    },
+    {
+      "id": "guide",
+      "title": "Write the buyer's guide",
+      "status": "planned",
+      "summary": "Two pages, for somebody standing in a shop.",
+      "estimate": {
+        "earliest": "2030-05-19",
+        "latest": "2030-05-21",
+        "basis": "No other part is like writing the guide.",
+        "sample": 0,
+        "made_at": "2030-05-14"
+      }
+    },
+    {
+      "id": "radar",
+      "title": "Compare the gauges with weather radar",
+      "status": "dropped",
+      "summary": "Radar covers areas much larger than a garden, so it cannot judge a single gauge."
+    }
+  ],
+  "total_changes": [
+    {
+      "at": "2030-05-13",
+      "from": 8,
+      "to": 9,
+      "why": "the low readings needed an explanation, so the wind test was added."
+    }
+  ],
+  "finish": {
+    "earliest": "2030-05-17",
+    "latest": "2030-05-22",
+    "basis": "five parts are left, and the finished ones took between 7 and 36 hours each. The volunteers' answers are the least certain.",
+    "sample": 4,
+    "made_at": "2030-05-14",
+    "earlier": [
+      {
+        "earliest": "2030-05-15",
+        "latest": "2030-05-19",
+        "made_at": "2030-05-10",
+        "why_changed": "the wind test was added."
+      }
+    ]
+  },
+  "results": [
+    {
+      "finding": "Six of the twelve cheap gauges are within 5% of the reference.",
+      "at": "2030-05-10",
+      "detail": "The best is 1% away and the worst reads 14% low. Ten of the twelve read low, which points to one shared cause and not to chance.",
+      "how_sure": "Firm for these twelve gauges, because two agents got the same numbers separately. One gauge of each model was tested, so another of the same model could differ.",
+      "figure": "gauge-error.svg",
+      "links": [{"label": "The sums, step by step", "url": "https://example.org/rain-gauges/sums"}]
+    },
+    {
+      "finding": "Price does not predict accuracy.",
+      "at": "2030-05-11",
+      "detail": "The most accurate gauge is the third cheapest. This did not turn out as expected.",
+      "how_sure": "Tentative: seven of the twelve prices are known so far."
+    }
+  ],
+  "figures": [
+    {
+      "file": "gauge-error.svg",
+      "alt": "Twelve gauges in order of their average difference from the reference. Gauge H reads 14% low, B 11%, F 9%, L 8%, D 7% and J 6%. Gauges G, A, I, C, K and E lie within 5%; only K and E read high.",
+      "caption": "Most gauges read low. Round green marks are within 5% of the reference; square red ones are not.",
+      "at": "2030-05-10"
+    },
+    {
+      "file": "readings-kept.svg",
+      "alt": "A strip of 90 days for each of twelve gauges. Gauges B, H and F have gaps of 11, 14 and 6 days; six others lack a single day.",
+      "caption": "Which readings could be used. The three long gaps are weeks when a volunteer was away.",
+      "at": "2030-05-08"
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Add a test of wind before writing the guide.",
+      "why": "If wind is the cause, moving a gauge to a sheltered place may matter more than which one is bought. The guide would be wrong without it.",
+      "at": "2030-05-13",
+      "by": "the project's owner"
+    },
+    {
+      "decision": "Count a gauge as good enough if it is within 5% of the reference.",
+      "why": "An error of that size changes a watering decision on fewer than one day in thirty.",
+      "at": "2030-05-07",
+      "by": "the project's owner",
+      "links": [{"label": "How the limit was chosen", "url": "https://example.org/rain-gauges/limit"}]
+    }
+  ],
+  "ideas": [
+    {
+      "idea": "Correct each reading for the wind of that day.",
+      "status": "being tried",
+      "detail": "It needs a measure of the wind, which most gardens do not have. A table for still, breezy and windy days may be enough."
+    },
+    {"idea": "Ask gardens to share one good gauge between neighbours.", "status": "open"},
+    {
+      "idea": "Use weather radar in place of the reference.",
+      "status": "set aside",
+      "detail": "Radar sees areas that are much larger than a garden."
+    }
+  ],
+  "problems": [
+    {
+      "problem": "The largest shop blocks programs that look up its prices.",
+      "status": "open",
+      "at": "2030-05-12",
+      "detail": "A person will look up the five prices that are missing."
+    },
+    {
+      "problem": "Two good readings were removed by mistake.",
+      "status": "fixed",
+      "at": "2030-05-08",
+      "detail": "The data agent took two very wet days for typing errors. The review caught it, and both are back."
+    },
+    {
+      "problem": "Only one gauge of each model was tested.",
+      "status": "accepted",
+      "at": "2030-05-07",
+      "detail": "There is no money for more. The guide will say so."
+    }
+  ],
+  "team": [
+    {"role": "the coordinator", "model": "Example Large 2", "does": "Plans the parts, gives them to the others, and writes this page."},
+    {"role": "data agent", "model": "Example Small 2", "does": "Copies and cleans the readings."},
+    {"role": "analyst", "model": "Example Large 2", "does": "Does the comparisons."},
+    {"role": "checker", "model": "Another Model 5", "does": "Repeats the analyst's work without seeing the answers."},
+    {"role": "the project's owner", "model": "a person", "does": "Approves the method, and every change to the plan."}
+  ],
+  "resources": [
+    {
+      "label": "Money spent on AI models",
+      "used": 41.2,
+      "limit": 150,
+      "unit": "euros",
+      "covers": "all the agents listed here, from the provider's bill.",
+      "how_known": "measured",
+      "as_of": "2030-05-14"
+    },
+    {
+      "label": "Time at work, all agents together",
+      "used": 97,
+      "unit": "hours",
+      "covers": "the four finished parts and the wind test, including time spent waiting for an answer.",
+      "how_known": "estimated",
+      "as_of": "2030-05-14"
+    }
+  ],
+  "terms": [
+    {"term": "reference", "meaning": "The one professional rain gauge that the twelve cheap ones are compared with."},
+    {"term": "reading", "meaning": "The rain that one gauge caught in one day, in millimetres."},
+    {"term": "sealed", "meaning": "Put away, unseen by everyone in the work, until the one test that uses it."},
+    {"term": "agent", "meaning": "An AI model that carries out a task by itself, using tools, and reports back."}
+  ],
+  "held": [
+    {
+      "what": "Some test readings",
+      "why": "Anyone who saw them, including the agents, could tune the correction to fit, and the test would prove nothing.",
+      "until": "the test has been run."
+    }
+  ],
+  "visibility": {
+    "leave_out": [],
+    "note": "The volunteers asked us not to say where their gardens are. Everything else is shown."
+  },
+  "links": [{"label": "All the readings, as a table", "url": "https://example.org/rain-gauges/readings"}],
+  "updates": [
+    {"at": "2030-05-06T09:00:00+01:00", "title": "Work began", "text": "The plan has eight parts. The first is to gather 90 days of readings from twelve gardens."},
+    {"at": "2030-05-06T16:10:00+01:00", "text": "All 1,080 readings are in one table. Fifty of them were checked against the paper sheets, and all agree."},
+    {"at": "2030-05-07T10:40:00+01:00", "title": "The method is settled", "text": "The owner approved it, with \"within 5%\" as the meaning of good enough. Nobody had compared anything yet."},
+    {"at": "2030-05-08T12:00:00+01:00", "title": "A mistake in the cleaning", "text": "The data agent had removed two very wet days as typing errors. They were real. A second agent now reviews every removal."},
+    {"at": "2030-05-08T17:15:00+01:00", "text": "Cleaning is finished: 1,043 of the 1,080 readings can be used."},
+    {"at": "2030-05-10T21:20:00+01:00", "title": "First result: half of them pass", "text": "Six of the twelve gauges are within 5% of the reference. Ten read low, which we did not expect and cannot yet explain."},
+    {"at": "2030-05-11T14:00:00+01:00", "text": "Price does not predict accuracy, in the seven gauges whose price we know."},
+    {"at": "2030-05-12T11:30:00+01:00", "title": "Prices are blocked", "text": "The largest shop does not let programs look up its prices. Questions also went out to the volunteers."},
+    {"at": "2030-05-13T17:45:00+01:00", "title": "One more part: wind", "text": "The owner agreed to add a test of whether wind explains the low readings. The plan now has nine parts, not eight, and the likely finish has moved by about three days."},
+    {"at": "2030-05-14T15:20:00+01:00", "title": "The wind test has started", "text": "Still days and windy days are being compared. Three of the twelve volunteers have answered so far."}
+  ]
+}

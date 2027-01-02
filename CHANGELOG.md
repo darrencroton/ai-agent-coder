@@ -4,6 +4,10 @@ Notable changes to this repository. Format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+### Added
+
+- **`dashboard`, a skill for following agents' work on a public web page.** One data file for each project becomes one self-contained page: what the work is, what is happening now, what is done, by whom and how it was checked, estimates with what they rest on, results, figures, problems and costs. It is published to a repository of its own through GitHub Pages, after the user has approved a preview once. It shows everything by default except security-related content, and every publish is scanned for credentials, contact details, private paths and the user's own list of terms. See `skills/dashboard/SKILL.md`.
+
 ## [1.0.1] — 2026-12-31
 
 ### Added

@@ -29,6 +29,7 @@ Each skill's `SKILL.md` is the source of truth for trigger conditions, workflow,
 | [`orchestrator`](skills/orchestrator/) | Delegates bounded read-only or read-write work through validated contracts, with session tracking and continuation. The Developer retains verification, gates, commits, and final responsibility. |
 | [`code-simplifier`](skills/code-simplifier/) | Behaviour-preserving clarity pass over working code. A separate cleanup step, not part of the default chain. |
 | [`style-guide`](skills/style-guide/) | Draft a project style guide from a portable baseline, audit code against it, or write code following it. `write` mode folds into `scoped-implementation` when available; not a gate anywhere. |
+| [`dashboard`](skills/dashboard/) | Makes and keeps a public web page on which anyone can follow work that agents are doing, published through GitHub Pages. Shows everything by default except security-related content, and scans what it publishes. Outside the gate chain. |
 | [`handoff`](skills/handoff/) | Compact continuation state for the next session: status, blockers, frozen contract, exact next action. |
 | [`report`](skills/report/) | Evidence-backed written synthesis when explicitly requested. Outside the gate chain. |
 

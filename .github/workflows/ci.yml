@@ -39,6 +39,7 @@ jobs:
           python3 -m py_compile skills/orchestrator/scripts/delegate_contract.py skills/orchestrator/scripts/delegate_sessions.py skills/orchestrator/scripts/delegate_jobs.py
           python3 -m py_compile skills/lint/scripts/lint.py
           python3 -m py_compile skills/code-health/scripts/health.py
+          python3 -m py_compile skills/dashboard/scripts/dashboard.py
 
       # Run the PM modules concurrently. They are independent, and each test
       # process pins its own tmux server (PM_TMUX_SOCKET) and mints run ids
@@ -84,6 +85,9 @@ jobs:
 
       - name: Code Health skill tests
         run: python3 -m unittest discover -s skills/code-health/tests -p 'test_*.py'
+
+      - name: Dashboard skill tests
+        run: python3 -m unittest discover -s skills/dashboard/tests -p 'test_*.py'
 
       # No-baggage checks: retired Mode B vocabulary, the retired
       # failure-signature taxonomy, and retired path/env tokens must not

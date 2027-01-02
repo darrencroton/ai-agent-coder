@@ -48,7 +48,8 @@ Each skill's `SKILL.md` is the source of truth for its own triggers, workflow, a
 - Orchestrator: `python3 -m unittest discover -s skills/orchestrator/tests -p 'test_*.py'`.
 - Lint: `python3 -m unittest discover -s skills/lint/tests -p 'test_*.py'`.
 - Code Health: `python3 -m unittest discover -s skills/code-health/tests -p 'test_*.py'`. `project-manager`'s `code_metrics` imports `health.py` by path and depends on `SourceFile`, `language_for`, `category_for`, `line_counts` and `python_structure`, so run the project-manager suite after changing any of them.
-- CI runs all four suites, compile checks, the no-baggage greps, and doc-link reachability on every push and pull request using the minimum supported PM runtime, Python 3.13. Keep them green; never weaken a failing test to make it pass — a failing test is evidence of a real problem.
+- Dashboard: `python3 -m unittest discover -s skills/dashboard/tests -p 'test_*.py'`. It publishes to bare repositories in a temporary directory and uses no network.
+- CI runs all five suites, compile checks, the no-baggage greps, and doc-link reachability on every push and pull request using the minimum supported PM runtime, Python 3.13. Keep them green; never weaken a failing test to make it pass — a failing test is evidence of a real problem.
 - New behavior lands with a regression test pinned beside it. Keep tests boundary-focused rather than permutation-heavy.
 
 ## Change Conventions
