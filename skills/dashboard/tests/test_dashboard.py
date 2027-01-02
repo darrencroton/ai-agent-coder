@@ -681,6 +681,7 @@ class Publishing(unittest.TestCase):
         source.write_bytes(png(chunk(b"tEXt", b"Author\0ada")))
         out = self.run_it("figure", "small", str(source), "--alt", "a", "--caption", "b")
         self.assertNotIn("bytes", out)
+        self.assertIn("T", self.data()["figures"][0]["at"], "a date alone does not place it among the updates")
         stored = self.clone / "small" / "figures" / "my-plot.png"
         self.assertEqual(stored.read_bytes(), png())
         self.publish()

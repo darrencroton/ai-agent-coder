@@ -1759,7 +1759,7 @@ def command_figure(clone: Clone, args: argparse.Namespace, now: datetime) -> Non
         raise Stop("figure: no such file")
     name = (args.name or re.sub(r"[^a-z0-9._-]+", "-", source.name.lower())).lstrip("-._")
     clean = clean_figure(source.read_bytes(), name)
-    entry = {"file": name, "alt": args.alt, "caption": args.caption, "at": now.astimezone().date().isoformat()}
+    entry = {"file": name, "alt": args.alt, "caption": args.caption, "at": stamp(now)}
     figures = data.setdefault("figures", [])
     same = [i for i, f in enumerate(figures) if f["file"] == name]
     if same:

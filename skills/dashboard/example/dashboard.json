@@ -11,7 +11,7 @@
     {
       "who": "The garden volunteers",
       "what": "nine of the twelve have yet to answer five questions on how easy their gauge is to use.",
-      "since": "2030-05-12"
+      "since": "2030-05-12T11:30:00+01:00"
     }
   ],
   "why": "Community gardens decide when to water from the rain they measure. A professional gauge costs more than most of them can spend, and nobody could tell us whether the cheap ones are good enough.\n\nFor 90 days, twelve gardens each kept a cheap gauge. All of them stood within a short walk of one professional gauge, called the reference here.",
@@ -82,7 +82,7 @@
         "latest": "2030-05-10",
         "basis": "the first three parts took between 7 and 30 hours each.",
         "sample": 3,
-        "made_at": "2030-05-09"
+        "made_at": "2030-05-09T09:10:00+01:00"
       }
     },
     {
@@ -97,7 +97,7 @@
         "latest": "2030-05-15",
         "basis": "the four finished parts took between 7 and 36 hours each.",
         "sample": 4,
-        "made_at": "2030-05-14"
+        "made_at": "2030-05-14T09:10:00+01:00"
       }
     },
     {
@@ -128,7 +128,7 @@
         "latest": "2030-05-21",
         "basis": "No other part is like writing the guide.",
         "sample": 0,
-        "made_at": "2030-05-14"
+        "made_at": "2030-05-14T15:10:00+01:00"
       }
     },
     {
@@ -140,7 +140,7 @@
   ],
   "total_changes": [
     {
-      "at": "2030-05-13",
+      "at": "2030-05-13T17:30:00+01:00",
       "from": 8,
       "to": 9,
       "why": "the low readings needed an explanation, so the wind test was added."
@@ -151,12 +151,12 @@
     "latest": "2030-05-22",
     "basis": "five parts are left, and the finished ones took between 7 and 36 hours each. The volunteers' answers are the least certain.",
     "sample": 4,
-    "made_at": "2030-05-14",
+    "made_at": "2030-05-14T15:10:00+01:00",
     "earlier": [
       {
         "earliest": "2030-05-15",
         "latest": "2030-05-19",
-        "made_at": "2030-05-10",
+        "made_at": "2030-05-10T21:15:00+01:00",
         "why_changed": "the wind test was added."
       }
     ]
@@ -164,7 +164,7 @@
   "results": [
     {
       "finding": "Six of the twelve cheap gauges are within 5% of the reference.",
-      "at": "2030-05-10",
+      "at": "2030-05-10T21:00:00+01:00",
       "detail": "The best is 1% away and the worst reads 14% low. Ten of the twelve read low, which points to one shared cause and not to chance.",
       "how_sure": "Firm for these twelve gauges, because two agents got the same numbers separately. One gauge of each model was tested, so another of the same model could differ.",
       "figure": "gauge-error.svg",
@@ -172,7 +172,7 @@
     },
     {
       "finding": "Price does not predict accuracy.",
-      "at": "2030-05-11",
+      "at": "2030-05-11T14:00:00+01:00",
       "detail": "The most accurate gauge is the third cheapest. This did not turn out as expected.",
       "how_sure": "Tentative: seven of the twelve prices are known so far."
     }
@@ -182,26 +182,26 @@
       "file": "gauge-error.svg",
       "alt": "Twelve gauges in order of their average difference from the reference. Gauge H reads 14% low, B 11%, F 9%, L 8%, D 7% and J 6%. Gauges G, A, I, C, K and E lie within 5%; only K and E read high.",
       "caption": "Most gauges read low. Round green marks are within 5% of the reference; square red ones are not.",
-      "at": "2030-05-10"
+      "at": "2030-05-10T20:45:00+01:00"
     },
     {
       "file": "readings-kept.svg",
       "alt": "A strip of 90 days for each of twelve gauges. Gauges B, H and F have gaps of 11, 14 and 6 days; six others lack a single day.",
       "caption": "Which readings could be used. The three long gaps are weeks when a volunteer was away.",
-      "at": "2030-05-08"
+      "at": "2030-05-08T17:00:00+01:00"
     }
   ],
   "decisions": [
     {
       "decision": "Add a test of wind before writing the guide.",
       "why": "If wind is the cause, moving a gauge to a sheltered place may matter more than which one is bought. The guide would be wrong without it.",
-      "at": "2030-05-13",
+      "at": "2030-05-13T17:30:00+01:00",
       "by": "the project's owner"
     },
     {
       "decision": "Count a gauge as good enough if it is within 5% of the reference.",
       "why": "An error of that size changes a watering decision on fewer than one day in thirty.",
-      "at": "2030-05-07",
+      "at": "2030-05-07T10:30:00+01:00",
       "by": "the project's owner",
       "links": [{"label": "How the limit was chosen", "url": "https://example.org/rain-gauges/limit"}]
     }
@@ -223,19 +223,19 @@
     {
       "problem": "The largest shop blocks programs that look up its prices.",
       "status": "open",
-      "at": "2030-05-12",
+      "at": "2030-05-12T10:50:00+01:00",
       "detail": "A person will look up the five prices that are missing."
     },
     {
       "problem": "Two good readings were removed by mistake.",
       "status": "fixed",
-      "at": "2030-05-08",
+      "at": "2030-05-08T11:20:00+01:00",
       "detail": "The data agent took two very wet days for typing errors. The review caught it, and both are back."
     },
     {
       "problem": "Only one gauge of each model was tested.",
       "status": "accepted",
-      "at": "2030-05-07",
+      "at": "2030-05-07T09:45:00+01:00",
       "detail": "There is no money for more. The guide will say so."
     }
   ],
@@ -254,7 +254,7 @@
       "unit": "euros",
       "covers": "all the agents listed here, from the provider's bill.",
       "how_known": "measured",
-      "as_of": "2030-05-14"
+      "as_of": "2030-05-14T13:30:00+01:00"
     },
     {
       "label": "Time at work, all agents together",
@@ -262,7 +262,7 @@
       "unit": "hours",
       "covers": "the four finished parts and the wind test, including time spent waiting for an answer.",
       "how_known": "estimated",
-      "as_of": "2030-05-14"
+      "as_of": "2030-05-14T13:30:00+01:00"
     }
   ],
   "terms": [

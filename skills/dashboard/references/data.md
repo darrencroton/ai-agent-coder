@@ -4,7 +4,7 @@
 
 All text is plain: Markdown and HTML are shown as typed. A blank line (`\n\n`) starts a new paragraph. A section with nothing in it does not appear. An unknown field is an error.
 
-**Times** carry their zone (`2030-05-01T14:00:00+01:00`) and are shown in the reader's own. Where the table says *date*, `2030-05-01` will also do.
+**Times** carry their zone (`2030-05-01T14:00:00+01:00`) and are shown in the reader's own. Where the table says *date*, give the time too for anything that has happened, so that a reader can place it among the updates. `2030-05-01` alone is for a forecast, or when the hour is not known.
 
 ## The smallest file
 
@@ -75,7 +75,7 @@ Each entry of `parts` is a piece of the work whose end a reader could recognise,
 | *`summary`* | What it is; once done, what came of it |
 | *`by`* | A list of `role` and `model`. Needed when done |
 | *`checked`* | How it was checked, and by whom. Needed when done; "Not checked" is an honest answer |
-| *`started`*, *`finished`* | Dates or times. `finished` is needed when done. With times, the page says how long it took |
+| *`started`*, *`finished`* | Times, or dates if the hour is not known. `finished` is needed when done. With times, the page says how long it took |
 | *`estimate`* | As below |
 | *`links`* | As above |
 
@@ -83,7 +83,7 @@ A part that is no longer wanted becomes `"dropped"`, with the reason in its summ
 
 ### Estimates
 
-`earliest` and `latest` (dates; `latest` runs to the end of its day), `basis` (what the range rests on), `sample` (how many finished, similar cases it rests on), `made_at` (date), and *`earlier`*: a list of the ranges that this one replaced, each with `earliest`, `latest`, `made_at` and `why_changed`.
+`earliest` and `latest` (dates; `latest` runs to the end of its day), `basis` (what the range rests on), `sample` (how many finished, similar cases it rests on), `made_at` (date; when the estimate was made), and *`earlier`*: a list of the ranges that this one replaced, each with `earliest`, `latest`, `made_at` and `why_changed`.
 
 Work the range out from how long finished parts really took, including their checking, and never from a feeling: agents judge their own speed badly. With a `sample` under 3 the page says "no estimate yet". When an estimate changes, move the old one to `earlier`. Keep a finished part's estimate, and the page says whether it held.
 
